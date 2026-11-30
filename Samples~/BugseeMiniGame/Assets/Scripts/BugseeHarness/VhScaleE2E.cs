@@ -18,6 +18,8 @@ namespace Bugsee.Sample
     /// <c>[VHSCALE] summary</c> line per N (idle against capture-window percentiles, pooled over the runs). Works in release builds
     /// (the numbers come from the diagnostics class, not from a log line). <c>vhscaleunsliced</c> takes the whole snapshot in one frame
     /// (a 1 s slice) to show what slicing buys. Not self-checking: it logs measurements, no PASS/FAIL.
+    /// <c>vhscaleupload</c> (<see cref="RunUpload"/>) builds the same kind of scene for each N (default 2000, 5000, 20000), lets it stand and uploads
+    /// ONE manual report per N titled <c>e2e-vhscale-&lt;N&gt;-&lt;runId&gt;</c>, so the stored view tree (with its 3D scene block) can be opened in the web viewer.
     /// </summary>
     static class VhScaleE2E
     {
@@ -35,6 +37,63 @@ namespace Bugsee.Sample
             foreach (var part in list.Split(','))
                 if (int.TryParse(part.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n > 0) parsed.Add(n);
             return parsed.Count == 0 ? DefaultCounts : parsed.ToArray();
+        }
+
+        static readonly int[] DefaultUploadCounts = { 2000, 5000, 20000 };
+
+        /// <summary>
+        /// Builds a synthetic scene of N objects in front of the main camera (spread and sized so the viewer shows a picture), waits for it to stand,
+        /// asks for one managed view hierarchy capture (logged as <c>[VHSCALE] upload n=..</c>) and uploads one manual report titled
+        /// <c>e2e-vhscale-N-runId</c>. <paramref name="sliceMs"/> is the main-thread slice of the walk (default 1000: the whole snapshot in one frame, so the
+        /// tree reaches its node cap and the scene read gets to run; 0 keeps the SDK's 5% slices, on which a phone spends the whole window on the tree and the
+        /// scene block says <c>skipped: time_budget</c> with no objects). Logs <c>[VHSCALE] upload requested</c> per report and <c>[VHSCALE] upload done</c> at the end.
+        /// </summary>
+        public static IEnumerator RunUpload(string runId, int[] counts, double sliceMs = 1000)
+        {
+            var list = counts ?? DefaultUploadCounts;
+            Debug.Log("[VHSCALE] upload start launched=" + Bugsee.IsLaunched + " dev=" + Debug.isDebugBuild + " unity=" + Application.unityVersion
+                + " screen=" + Screen.width + "x" + Screen.height + " counts=" + string.Join(",", list) + " sliceMs=" + sliceMs);
+            ManagedViewDiagnostics.LogEveryCapture = true;
+            ManagedViewDiagnostics.SliceMsOverride = sliceMs;
+            try
+            {
+                foreach (var n in list)
+                {
+                    var root = Build(n, true);
+                    yield return new WaitForSecondsRealtime(4f);
+                    // settled: 60 frames in a row under 40 ms (the scene's creation and its GC spikes are over), at most 20 s
+                    var calm = 0;
+                    var settleStart = Time.realtimeSinceStartup;
+                    while (calm < 60 && Time.realtimeSinceStartup - settleStart < 20f)
+                    {
+                        yield return null;
+                        calm = Time.unscaledDeltaTime * 1000f < 40f ? calm + 1 : 0;
+                    }
+                    Debug.Log("[VHSCALE] upload n=" + n + " settled=" + (calm >= 60) + " waitedS=" + F(Time.realtimeSinceStartup - settleStart) + " frameMs=" + F(Time.unscaledDeltaTime * 1000f));
+                    var before = ManagedViewDiagnostics.Count;
+                    Bugsee.CaptureViewHierarchy();
+                    var started = Time.realtimeSinceStartup;
+                    while (ManagedViewDiagnostics.Count == before && Time.realtimeSinceStartup - started < 15f) yield return null;
+                    var st = ManagedViewDiagnostics.Count > before ? ManagedViewDiagnostics.Last : null;
+                    Debug.Log("[VHSCALE] upload n=" + n + (st == null ? " NO CAPTURE RECORDED" : " outcome=" + st.Outcome + " nodes=" + st.Nodes + " chars=" + st.Chars
+                        + " truncated=" + st.Truncated + " scene=" + st.Scene + " sceneObjects=" + st.SceneObjects + " sceneCameras=" + st.SceneCameras
+                        + " sceneChars=" + st.SceneChars + " sceneTruncated=" + st.SceneTruncated + " totalMs=" + F(st.TotalMs)));
+                    yield return new WaitForSecondsRealtime(1f);
+                    var title = "e2e-vhscale-" + n + "-" + runId;
+                    Bugsee.Upload(title, "synthetic scene of " + n + " objects, managed view hierarchy with the 3D scene block");
+                    Debug.Log("[VHSCALE] upload requested " + title);
+                    yield return new WaitForSecondsRealtime(20f);
+                    UnityEngine.Object.Destroy(root);
+                    yield return new WaitForSecondsRealtime(1f);
+                }
+            }
+            finally
+            {
+                ManagedViewDiagnostics.SliceMsOverride = 0;
+                ManagedViewDiagnostics.LogEveryCapture = false;
+                RestoreCamera();
+                Debug.Log("[VHSCALE] upload done");
+            }
         }
 
         public static IEnumerator Run(bool unsliced, int[] counts = null)
@@ -322,7 +381,9 @@ namespace Bugsee.Sample
 #endif
         }
 
-        static GameObject Build(int n)
+        // spread: the objects keep their drawn size under nested group parents (each local scale is divided by the parent's), so a big scene does not shrink to
+        // nothing and the viewer shows a picture; the measurement scenarios keep the original compounding scales.
+        static GameObject Build(int n, bool spread = false)
         {
             var root = new GameObject("VhScaleRoot") { layer = SyntheticLayer };
             var cam = Camera.main;
@@ -365,7 +426,13 @@ namespace Bugsee.Sample
                     t.SetParent(i % 8 < 5 && i % 8 != 0 ? world : root.transform, false);
                     t.position = camT.position + camT.forward * (8 + rnd.Next(30)) + camT.right * (float)(rnd.NextDouble() * 12 - 6) + camT.up * (float)(rnd.NextDouble() * 8 - 4);
                     t.rotation = Quaternion.Euler(rnd.Next(360), rnd.Next(360), rnd.Next(360));
-                    t.localScale = Vector3.one * (0.2f + (float)rnd.NextDouble());
+                    var size = 0.2f + (float)rnd.NextDouble();
+                    if (spread)
+                    {
+                        var parentScale = t.parent.lossyScale.x;
+                        t.localScale = Vector3.one * (size / (parentScale > 0.0001f ? parentScale : 1f));
+                    }
+                    else t.localScale = Vector3.one * size;
                     if (group) world = t;
                 }
                 else
