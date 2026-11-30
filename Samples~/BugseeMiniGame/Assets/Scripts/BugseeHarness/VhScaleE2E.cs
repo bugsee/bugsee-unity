@@ -61,6 +61,10 @@ namespace Bugsee.Sample
                 + " screen=" + Screen.width + "x" + Screen.height + " counts=" + string.Join(",", list) + " sliceMs=" + sliceMs);
             ManagedViewDiagnostics.LogEveryCapture = true;
             ManagedViewDiagnostics.SliceMsOverride = sliceMs;
+            // The scene read visits renderers in hierarchy order and spends its budget on what it meets first: the sample's own world (hidden from the
+            // camera by the synthetic layer mask, so never "visible") would eat it before it reaches the synthetic objects. Switch those roots off while
+            // the scenes stand (the roots with a camera or an audio listener and the harness's own stay), and restore them at the end.
+            var hidden = HideOtherRoots();
             try
             {
                 foreach (var n in list)
@@ -95,12 +99,28 @@ namespace Bugsee.Sample
             }
             finally
             {
+                foreach (var go in hidden) if (go != null) go.SetActive(true);
                 ManagedViewDiagnostics.SliceMsOverride = 0;
                 ManagedViewDiagnostics.LogEveryCapture = false;
                 RestoreCamera();
                 _uploadRunning = false;
                 Debug.Log("[VHSCALE] upload done");
             }
+        }
+
+        static List<GameObject> HideOtherRoots()
+        {
+            var hidden = new List<GameObject>();
+            var me = UnityEngine.Object.FindObjectOfType<BugseeSampleBootstrap>();
+            var mine = me != null ? me.transform.root.gameObject : null;
+            for (var i = 0; i < UnityEngine.SceneManagement.SceneManager.sceneCount; i++)
+                foreach (var go in UnityEngine.SceneManagement.SceneManager.GetSceneAt(i).GetRootGameObjects())
+                    if (go != mine && go.activeSelf && go.GetComponentInChildren<Camera>(true) == null && go.GetComponentInChildren<AudioListener>(true) == null)
+                    {
+                        go.SetActive(false);
+                        hidden.Add(go);
+                    }
+            return hidden;
         }
 
         public static IEnumerator Run(bool unsliced, int[] counts = null)
