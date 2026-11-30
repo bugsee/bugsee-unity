@@ -84,17 +84,23 @@ namespace Bugsee.WrapperPolicy
         {
             get
             {
-                var expired = _wholeWindow ? _wholeWindowExpired : _expired;
-                if (_taken < _maxNodes && (expired == null || !expired())) return false;
+                if (_taken < _maxNodes && !TimeSpent()) return false;
                 Truncated = true;
                 return true;
             }
         }
 
+        // The tree's deadline: the shorter one that leaves the scene its share, or the whole window when the scene has nothing to read.
+        bool TimeSpent()
+        {
+            var expired = _wholeWindow ? _wholeWindowExpired : _expired;
+            return expired != null && expired();
+        }
+
         /// <summary>Takes one node at <paramref name="depth"/> (the root is 1), or records that the budget cut it off.</summary>
         public bool TryTake(int depth)
         {
-            if (depth > _maxDepth || _taken >= _maxNodes || (_expired != null && _expired()))
+            if (depth > _maxDepth || _taken >= _maxNodes || TimeSpent())
             {
                 Truncated = true;
                 return false;
@@ -422,7 +428,7 @@ namespace Bugsee.WrapperPolicy
         /// AU-379..381 showed 46..134 nodes and 0 or 1 scene objects. A tree that is done sooner is not affected.
         /// </summary>
         public const long TreeWithSceneDeadlineMs = 150;
-        /// <summary>The tree always gets at least this long from its first read, whatever the request waited for the main thread (see <see cref="TreeEndWithSceneMs"/>).</summary>
+        /// <summary>The tree gets at least this long from its first read, unless the request waited so long that <see cref="SnapshotDeadlineMs"/> comes first (see <see cref="TreeEndWithSceneMs"/>).</summary>
         public const long TreeMinWithSceneMs = 100;
 
         /// <summary>

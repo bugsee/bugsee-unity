@@ -892,7 +892,10 @@ namespace Bugsee.WrapperPolicy.Tests
             engine.Submit(new ManagedViewRequests.Once(_ => { }), 1000.0, () => 1f, false, SceneGraphCapture.All);
             now = 1000 + ManagedViewRequests.SnapshotDeadlineMs - 1;
             Assert.That(budget.IsExhausted, Is.False, "no scene to read: the tree is not cut at 150 ms");
+            now = 1000 + ManagedViewRequests.TreeWithSceneDeadlineMs + 20;
+            Assert.That(budget.TryTake(2), Is.True, "a node is still taken after the 150 ms the scene split would have cut at");
             now = 1000 + ManagedViewRequests.SnapshotDeadlineMs + 1;
+            Assert.That(budget.TryTake(2), Is.False);
             Assert.That(budget.IsExhausted, Is.True);
         }
 
