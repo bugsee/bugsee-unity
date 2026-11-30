@@ -132,10 +132,13 @@ namespace Bugsee.WrapperPolicy
             Job job = null;
             try
             {
-                // The tree keeps its whole window; with a scene, the scene may read a little past it.
-                var sceneDeadline = level == SceneGraphCapture.All ? ManagedViewRequests.SceneReadDeadlineMs : ManagedViewRequests.SnapshotDeadlineMs;
+                // Without a scene the tree has the whole window. With one, the tree stops at TreeWithSceneDeadlineMs so the scene is guaranteed
+                // the time up to SceneReadDeadlineMs (a tree that is done sooner leaves it more).
+                var withScene = level == SceneGraphCapture.All;
+                var sceneDeadline = withScene ? ManagedViewRequests.SceneReadDeadlineMs : ManagedViewRequests.SnapshotDeadlineMs;
+                var treeDeadline = withScene ? ManagedViewRequests.TreeWithSceneDeadlineMs : ManagedViewRequests.SnapshotDeadlineMs;
                 var budget = new ManagedViewBudget(
-                    expired: () => _nowMs() - askedAtMs > ManagedViewRequests.SnapshotDeadlineMs,
+                    expired: () => _nowMs() - askedAtMs > treeDeadline,
                     sceneExpired: () => _nowMs() - askedAtMs > sceneDeadline,
                     level: level);
                 var source = _begin(budget);

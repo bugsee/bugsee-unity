@@ -837,21 +837,25 @@ namespace Bugsee.WrapperPolicy.Tests
         }
 
         [Test]
-        public void WithASceneTheTreeKeepsItsWholeWindowAndTheSceneMayReadALittlePastIt()
+        public void WithASceneTheTreeStopsEarlyEnoughToLeaveTheSceneItsShare()
         {
+            // AU-377, AU-379..381: a slow state (5% slices of 25..150 ms frames) used up the whole tree window on 46..134 nodes and the scene
+            // got 0 or 1 objects. The tree now stops at TreeWithSceneDeadlineMs and the scene has until SceneReadDeadlineMs.
             double now = 1000;
             ManagedViewBudget budget = null;
             var engine = new ManagedViewCaptureEngine(
                 () => now, a => { }, (d, a) => new Timer(_ => { }, null, Timeout.Infinite, Timeout.Infinite),
                 b => { budget = b; return new SceneSource(TreeSnapshot()); }, x => { }, () => 1.0, _ => { });
             engine.Submit(new ManagedViewRequests.Once(_ => { }), 1000.0, () => 1f, false, SceneGraphCapture.All);
-            now = 1000 + ManagedViewRequests.SnapshotDeadlineMs - 1;
-            Assert.That(budget.IsExhausted, Is.False, "the tree is as long as it was without a scene");
-            now = 1000 + ManagedViewRequests.SnapshotDeadlineMs + 1;
-            Assert.That(budget.IsExhausted, Is.True);
-            Assert.That(budget.SceneExpired, Is.False, "the scene still has its extra time");
+            now = 1000 + ManagedViewRequests.TreeWithSceneDeadlineMs - 1;
+            Assert.That(budget.IsExhausted, Is.False);
+            now = 1000 + ManagedViewRequests.TreeWithSceneDeadlineMs + 1;
+            Assert.That(budget.IsExhausted, Is.True, "the tree is cut so that the scene gets its time");
+            Assert.That(budget.SceneExpired, Is.False);
             now = 1000 + ManagedViewRequests.SceneReadDeadlineMs + 1;
             Assert.That(budget.SceneExpired, Is.True);
+            Assert.That(ManagedViewRequests.TreeWithSceneDeadlineMs, Is.LessThan(ManagedViewRequests.SnapshotDeadlineMs));
+            Assert.That(ManagedViewRequests.SceneReadDeadlineMs - ManagedViewRequests.TreeWithSceneDeadlineMs, Is.GreaterThanOrEqualTo(ManagedViewRequests.TreeWithSceneDeadlineMs * 0.8), "the scene's window is about the tree's");
             Assert.That(ManagedViewRequests.SceneReadDeadlineMs, Is.LessThan(ManagedViewRequests.SceneBuildDeadlineMs));
             Assert.That(ManagedViewRequests.SceneBuildDeadlineMs, Is.LessThan(ManagedViewRequests.WriteDeadlineMs));
         }

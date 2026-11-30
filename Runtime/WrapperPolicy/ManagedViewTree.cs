@@ -406,8 +406,15 @@ namespace Bugsee.WrapperPolicy
         /// <summary>From the request: the main thread stops reading the scene (a scene read cut short says so).</summary>
         public const long SnapshotDeadlineMs = 250;
         /// <summary>
-        /// From the request, when the capture also reads the 3D scene: the main thread stops reading it. The tree keeps its whole
-        /// <see cref="SnapshotDeadlineMs"/>; the scene gets what the tree leaves of it and this much more, so it never takes the tree's time.
+        /// From the request, when the capture also reads the 3D scene: the main thread stops reading the tree and starts the scene (what the tree
+        /// did not reach is the scene read's to walk). Without it a slow state (a debug build, a cold start, 25 to 150 ms frames, 5% of each
+        /// frame for the walk) spends the whole <see cref="SnapshotDeadlineMs"/> on a few dozen nodes and the scene gets nothing: AU-377 and
+        /// AU-379..381 showed 46..134 nodes and 0 or 1 scene objects. A tree that is done sooner is not affected.
+        /// </summary>
+        public const long TreeWithSceneDeadlineMs = 150;
+        /// <summary>
+        /// From the request, when the capture also reads the 3D scene: the main thread stops reading it. The scene starts when the tree is
+        /// done or at <see cref="TreeWithSceneDeadlineMs"/>, and has until this deadline.
         /// </summary>
         public const long SceneReadDeadlineMs = 290;
         /// <summary>From the request: the worker stops converting the scene, which leaves the rest of the write window to the tree.</summary>
