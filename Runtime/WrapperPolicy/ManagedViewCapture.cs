@@ -141,12 +141,14 @@ namespace Bugsee.WrapperPolicy
                 var budget = new ManagedViewBudget(
                     expired: () =>
                     {
-                        // Main thread. The first check is the walk's first read: a request that waited for a slow frame still gets its tree time.
+                        // Main thread. The first check is the walker's constructor taking the root (inside _begin, so after the request waited for the
+                        // main thread): a request that waited for a slow frame still gets its tree time.
                         if (!walkStarted) { walkStarted = true; if (withScene) treeEnd = ManagedViewRequests.TreeEndWithSceneMs(_nowMs() - askedAtMs); }
                         return _nowMs() - askedAtMs > treeEnd;
                     },
                     sceneExpired: () => _nowMs() - askedAtMs > sceneDeadline,
-                    level: level);
+                    level: level,
+                    wholeWindowExpired: () => _nowMs() - askedAtMs > ManagedViewRequests.SnapshotDeadlineMs);
                 var source = _begin(budget);
                 float scale;
                 try { scale = pixelsPerNativeUnit != null ? pixelsPerNativeUnit() : 1f; }

@@ -313,6 +313,8 @@ namespace Bugsee.Internal
             _camera = Camera.main;
             _root = _snapshot.Add(ManagedViewSnapshot.NoParent, 0, null, "UnityPlayer", null);
             _snapshot.SetBounds(_root, 0, 0, _width, _height);
+            // No enabled camera: the scene read ends at once (no_camera), so the tree keeps its whole window instead of giving up 100 ms to it.
+            if (budget.Level == SceneGraphCapture.All && Camera.allCamerasCount <= 0) _budget.KeepWholeTreeWindow();
             _budget.TryTake(1);
 
             // Scenes first, then the DontDestroyOnLoad scene (SceneManager never lists it; Bugsee's own dispatcher object lives

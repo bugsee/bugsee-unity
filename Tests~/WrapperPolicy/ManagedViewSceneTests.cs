@@ -882,6 +882,21 @@ namespace Bugsee.WrapperPolicy.Tests
         }
 
         [Test]
+        public void WithNoCameraTheTreeKeepsTheWholeWindow()
+        {
+            double now = 1000;
+            ManagedViewBudget budget = null;
+            var engine = new ManagedViewCaptureEngine(
+                () => now, a => { }, (d, a) => new Timer(_ => { }, null, Timeout.Infinite, Timeout.Infinite),
+                b => { budget = b; b.KeepWholeTreeWindow(); return new SceneSource(TreeSnapshot()); }, x => { }, () => 1.0, _ => { });
+            engine.Submit(new ManagedViewRequests.Once(_ => { }), 1000.0, () => 1f, false, SceneGraphCapture.All);
+            now = 1000 + ManagedViewRequests.SnapshotDeadlineMs - 1;
+            Assert.That(budget.IsExhausted, Is.False, "no scene to read: the tree is not cut at 150 ms");
+            now = 1000 + ManagedViewRequests.SnapshotDeadlineMs + 1;
+            Assert.That(budget.IsExhausted, Is.True);
+        }
+
+        [Test]
         public void WithoutASceneTheTreeKeepsTheWholeWindow()
         {
             double now = 1000;

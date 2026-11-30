@@ -41,14 +41,17 @@ namespace Bugsee.WrapperPolicy
         readonly int _maxDepth;
         readonly Func<bool> _expired;
         readonly Func<bool> _sceneExpired;
+        readonly Func<bool> _wholeWindowExpired;
+        bool _wholeWindow;
         int _taken;
 
         /// <param name="expired">When the tree's share of the time is spent (the walk stops taking nodes).</param>
         /// <param name="sceneExpired">When the whole snapshot's time is spent: the 3D scene is read between the two. Null: the same as <paramref name="expired"/>.</param>
         public ManagedViewBudget(
             int maxNodes = DefaultMaxNodes, int maxDepth = DefaultMaxDepth, Func<bool> expired = null, Func<bool> sceneExpired = null,
-            SceneGraphCapture level = SceneGraphCapture.All)
+            SceneGraphCapture level = SceneGraphCapture.All, Func<bool> wholeWindowExpired = null)
         {
+            _wholeWindowExpired = wholeWindowExpired;
             _maxNodes = maxNodes;
             _maxDepth = maxDepth;
             _expired = expired;
@@ -58,6 +61,12 @@ namespace Bugsee.WrapperPolicy
 
         /// <summary>What the capture sends: the walk reads the 3D scene only for <c>All</c> and computes boxes for the secure-rectangle test for any level above <c>None</c>.</summary>
         public SceneGraphCapture Level { get; }
+
+        /// <summary>
+        /// The 3D scene has nothing to read (no enabled camera), so the tree keeps the window it has without a scene (the
+        /// <c>wholeWindowExpired</c> deadline). Call before the first node is taken.
+        /// </summary>
+        public void KeepWholeTreeWindow() { if (_wholeWindowExpired != null) _wholeWindow = true; }
 
         /// <summary>True once the time for the 3D scene read is spent.</summary>
         public bool SceneExpired => _sceneExpired != null && _sceneExpired();
@@ -75,7 +84,8 @@ namespace Bugsee.WrapperPolicy
         {
             get
             {
-                if (_taken < _maxNodes && (_expired == null || !_expired())) return false;
+                var expired = _wholeWindow ? _wholeWindowExpired : _expired;
+                if (_taken < _maxNodes && (expired == null || !expired())) return false;
                 Truncated = true;
                 return true;
             }
