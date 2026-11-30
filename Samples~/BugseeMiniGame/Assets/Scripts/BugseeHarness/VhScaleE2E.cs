@@ -49,8 +49,13 @@ namespace Bugsee.Sample
         /// tree reaches its node cap and the scene read gets to run; 0 keeps the SDK's 5% slices, on which a phone spends the whole window on the tree and the
         /// scene block says <c>skipped: time_budget</c> with no objects). Logs <c>[VHSCALE] upload requested</c> per report and <c>[VHSCALE] upload done</c> at the end.
         /// </summary>
+        static bool _uploadRunning;
+
         public static IEnumerator RunUpload(string runId, int[] counts, double sliceMs = 1000)
         {
+            // a second start (the Launch action resets the scenario timer while it runs) would build a second fixture on top of the first
+            if (_uploadRunning) { Debug.Log("[VHSCALE] upload already running, second start ignored"); yield break; }
+            _uploadRunning = true;
             var list = counts ?? DefaultUploadCounts;
             Debug.Log("[VHSCALE] upload start launched=" + Bugsee.IsLaunched + " dev=" + Debug.isDebugBuild + " unity=" + Application.unityVersion
                 + " screen=" + Screen.width + "x" + Screen.height + " counts=" + string.Join(",", list) + " sliceMs=" + sliceMs);
@@ -93,6 +98,7 @@ namespace Bugsee.Sample
                 ManagedViewDiagnostics.SliceMsOverride = 0;
                 ManagedViewDiagnostics.LogEveryCapture = false;
                 RestoreCamera();
+                _uploadRunning = false;
                 Debug.Log("[VHSCALE] upload done");
             }
         }
