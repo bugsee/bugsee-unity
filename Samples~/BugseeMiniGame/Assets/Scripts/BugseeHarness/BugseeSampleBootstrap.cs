@@ -452,7 +452,7 @@ namespace Bugsee.Sample
                     {
                         _e2ePhase = 99;
                         var uploadCounts = ReadE2EValue("bugsee_vh_counts", "BUGSEE_E2E_VH_COUNTS");
-                        StartCoroutine(VhScaleE2E.RunUpload(_e2eRunId, string.IsNullOrEmpty(uploadCounts) ? null : VhScaleE2E.ParseCounts(uploadCounts),
+                        StartCoroutine(VhScaleE2E.RunUpload(_e2eRunId, VhScaleE2E.ParseCounts(uploadCounts, VhScaleE2E.DefaultUploadCounts),
                             double.TryParse(ReadE2EValue("bugsee_vh_slice_ms", "BUGSEE_E2E_VH_SLICE_MS"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var slice) && slice >= 0 ? slice : 1000));
                     }
                     break;

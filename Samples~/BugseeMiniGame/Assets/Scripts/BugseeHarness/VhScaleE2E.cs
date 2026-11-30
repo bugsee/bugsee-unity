@@ -30,16 +30,17 @@ namespace Bugsee.Sample
         const float AfterReplySeconds = 0.3f;
 
         /// <summary>Parses the optional object-count list (comma separated, e.g. "1000,5000"); null or unusable gives the default 500, 1500, 5000, 20000.</summary>
-        public static int[] ParseCounts(string list)
+        public static int[] ParseCounts(string list, int[] fallback = null)
         {
-            if (string.IsNullOrEmpty(list)) return DefaultCounts;
+            fallback = fallback ?? DefaultCounts;
+            if (string.IsNullOrEmpty(list)) return fallback;
             var parsed = new List<int>();
             foreach (var part in list.Split(','))
                 if (int.TryParse(part.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n > 0) parsed.Add(n);
-            return parsed.Count == 0 ? DefaultCounts : parsed.ToArray();
+            return parsed.Count == 0 ? fallback : parsed.ToArray();
         }
 
-        static readonly int[] DefaultUploadCounts = { 2000, 5000, 20000 };
+        public static readonly int[] DefaultUploadCounts = { 2000, 5000, 20000 };
 
         /// <summary>
         /// Builds a synthetic scene of N objects in front of the main camera (spread and sized so the viewer shows a picture), waits for it to stand,
