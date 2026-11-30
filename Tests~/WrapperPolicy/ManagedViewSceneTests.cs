@@ -847,6 +847,7 @@ namespace Bugsee.WrapperPolicy.Tests
                 () => now, a => { }, (d, a) => new Timer(_ => { }, null, Timeout.Infinite, Timeout.Infinite),
                 b => { budget = b; return new SceneSource(TreeSnapshot()); }, x => { }, () => 1.0, _ => { });
             engine.Submit(new ManagedViewRequests.Once(_ => { }), 1000.0, () => 1f, false, SceneGraphCapture.All);
+            Assert.That(budget.IsExhausted, Is.False, "the walk's first read, right at the request");
             now = 1000 + ManagedViewRequests.TreeWithSceneDeadlineMs - 1;
             Assert.That(budget.IsExhausted, Is.False);
             now = 1000 + ManagedViewRequests.TreeWithSceneDeadlineMs + 1;
@@ -858,6 +859,26 @@ namespace Bugsee.WrapperPolicy.Tests
             Assert.That(ManagedViewRequests.SceneReadDeadlineMs - ManagedViewRequests.TreeWithSceneDeadlineMs, Is.GreaterThanOrEqualTo(ManagedViewRequests.TreeWithSceneDeadlineMs * 0.8), "the scene's window is about the tree's");
             Assert.That(ManagedViewRequests.SceneReadDeadlineMs, Is.LessThan(ManagedViewRequests.SceneBuildDeadlineMs));
             Assert.That(ManagedViewRequests.SceneBuildDeadlineMs, Is.LessThan(ManagedViewRequests.WriteDeadlineMs));
+        }
+
+        [Test]
+        public void ARequestThatWaitedForASlowFrameStillGetsItsTreeTime()
+        {
+            Assert.That(ManagedViewRequests.TreeEndWithSceneMs(0), Is.EqualTo(ManagedViewRequests.TreeWithSceneDeadlineMs));
+            Assert.That(ManagedViewRequests.TreeEndWithSceneMs(120), Is.EqualTo(120 + ManagedViewRequests.TreeMinWithSceneMs));
+            Assert.That(ManagedViewRequests.TreeEndWithSceneMs(240), Is.EqualTo(ManagedViewRequests.SnapshotDeadlineMs));
+            double now = 1000;
+            ManagedViewBudget budget = null;
+            var engine = new ManagedViewCaptureEngine(
+                () => now, a => { }, (d, a) => new Timer(_ => { }, null, Timeout.Infinite, Timeout.Infinite),
+                b => { budget = b; return new SceneSource(TreeSnapshot()); }, x => { }, () => 1.0, _ => { });
+            engine.Submit(new ManagedViewRequests.Once(_ => { }), 1000.0, () => 1f, false, SceneGraphCapture.All);
+            now = 1000 + 160; // the walk's first read comes a frame late
+            Assert.That(budget.IsExhausted, Is.False, "the tree is not cut before it read anything");
+            now = 1000 + 250;
+            Assert.That(budget.IsExhausted, Is.False);
+            now = 1000 + 261;
+            Assert.That(budget.IsExhausted, Is.True);
         }
 
         [Test]

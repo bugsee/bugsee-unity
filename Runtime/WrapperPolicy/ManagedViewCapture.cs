@@ -136,9 +136,15 @@ namespace Bugsee.WrapperPolicy
                 // the time up to SceneReadDeadlineMs (a tree that is done sooner leaves it more).
                 var withScene = level == SceneGraphCapture.All;
                 var sceneDeadline = withScene ? ManagedViewRequests.SceneReadDeadlineMs : ManagedViewRequests.SnapshotDeadlineMs;
-                var treeDeadline = withScene ? ManagedViewRequests.TreeWithSceneDeadlineMs : ManagedViewRequests.SnapshotDeadlineMs;
+                double treeEnd = ManagedViewRequests.SnapshotDeadlineMs;
+                var walkStarted = false;
                 var budget = new ManagedViewBudget(
-                    expired: () => _nowMs() - askedAtMs > treeDeadline,
+                    expired: () =>
+                    {
+                        // Main thread. The first check is the walk's first read: a request that waited for a slow frame still gets its tree time.
+                        if (!walkStarted) { walkStarted = true; if (withScene) treeEnd = ManagedViewRequests.TreeEndWithSceneMs(_nowMs() - askedAtMs); }
+                        return _nowMs() - askedAtMs > treeEnd;
+                    },
                     sceneExpired: () => _nowMs() - askedAtMs > sceneDeadline,
                     level: level);
                 var source = _begin(budget);

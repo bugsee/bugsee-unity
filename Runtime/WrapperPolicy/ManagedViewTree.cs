@@ -403,7 +403,7 @@ namespace Bugsee.WrapperPolicy
     {
         /// <summary>The SDK gives up 500 ms after the request; a walk that starts later than this cannot be used.</summary>
         public const long MaxQueueDelayMs = 250;
-        /// <summary>From the request: the main thread stops reading the scene (a scene read cut short says so).</summary>
+        /// <summary>From the request: the main thread stops reading the tree (or, without a 3D scene, the whole snapshot; a read cut short says so).</summary>
         public const long SnapshotDeadlineMs = 250;
         /// <summary>
         /// From the request, when the capture also reads the 3D scene: the main thread stops reading the tree and starts the scene (what the tree
@@ -412,6 +412,16 @@ namespace Bugsee.WrapperPolicy
         /// AU-379..381 showed 46..134 nodes and 0 or 1 scene objects. A tree that is done sooner is not affected.
         /// </summary>
         public const long TreeWithSceneDeadlineMs = 150;
+        /// <summary>The tree always gets at least this long from its first read, whatever the request waited for the main thread (see <see cref="TreeEndWithSceneMs"/>).</summary>
+        public const long TreeMinWithSceneMs = 100;
+
+        /// <summary>
+        /// From the request: when the tree stops if the scene is read too, given how long the request waited before the walk's first read (a slow
+        /// frame queues it up to <see cref="MaxQueueDelayMs"/>). <see cref="TreeWithSceneDeadlineMs"/>, but never less than
+        /// <see cref="TreeMinWithSceneMs"/> after the first read and never more than <see cref="SnapshotDeadlineMs"/>.
+        /// </summary>
+        public static long TreeEndWithSceneMs(double waitedMs) =>
+            Math.Min(SnapshotDeadlineMs, Math.Max(TreeWithSceneDeadlineMs, (long)Math.Ceiling(Math.Max(0, waitedMs)) + TreeMinWithSceneMs));
         /// <summary>
         /// From the request, when the capture also reads the 3D scene: the main thread stops reading it. The scene starts when the tree is
         /// done or at <see cref="TreeWithSceneDeadlineMs"/>, and has until this deadline.
