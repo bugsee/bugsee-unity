@@ -1014,6 +1014,20 @@ namespace Bugsee.WrapperPolicy.Tests
             Assert.That(SceneGraphCaptureOption.SendsPositions(level), Is.EqualTo(positions));
         }
 
+        // A project that stored the level as a number (a serialized enum field) under the first names, NamesOnly = 1 and All = 2, still
+        // gets what those sent: the tree with names, and the tree with names plus positions. The new levels took new numbers.
+        [Test]
+        public void TheNumbersOfTheEarlierValuesStillMeanWhatTheySent()
+        {
+            Assert.That((int)SceneGraphCapture.None, Is.EqualTo(0));
+            Assert.That((int)SceneGraphCapture.StructureWithNames, Is.EqualTo(1), "was NamesOnly");
+            Assert.That((int)SceneGraphCapture.SceneWithNames, Is.EqualTo(2), "was All");
+            Assert.That((int)SceneGraphCapture.Structure, Is.EqualTo(3));
+            Assert.That((int)SceneGraphCapture.Scene, Is.EqualTo(4));
+            Assert.That(SceneGraphCaptureOption.SendsNames((SceneGraphCapture)1) && !SceneGraphCaptureOption.SendsPositions((SceneGraphCapture)1), Is.True);
+            Assert.That(SceneGraphCaptureOption.SendsNames((SceneGraphCapture)2) && SceneGraphCaptureOption.SendsPositions((SceneGraphCapture)2), Is.True);
+        }
+
         // The names builds before the rename wrote. Each is read as what it sent then (both sent names), never as more.
         [TestCase("NamesOnly", SceneGraphCapture.StructureWithNames)]
         [TestCase("names_only", SceneGraphCapture.StructureWithNames)]
@@ -1030,7 +1044,8 @@ namespace Bugsee.WrapperPolicy.Tests
         [Test]
         public void TheValueNamesAWarningListsAreTheEnumNames()
         {
-            Assert.That(SceneGraphCaptureOption.ValueNames, Is.EqualTo(string.Join(", ", Enum.GetNames(typeof(SceneGraphCapture)))));
+            // (every name once; the list is in the order of the levels, the enum's numbers are not: see TheNumbersOfTheEarlierValuesStillMeanWhatTheySent)
+            Assert.That(SceneGraphCaptureOption.ValueNames.Split(new[] { ", " }, StringSplitOptions.None), Is.EquivalentTo(Enum.GetNames(typeof(SceneGraphCapture))));
         }
 
         // What reaches the reply at each level, through the engine: the same snapshot every time, one that holds names, boxes and a scene

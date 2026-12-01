@@ -14,6 +14,10 @@ namespace Bugsee.Contracts.Options
     /// The option is stored in the launch options by its constant name (<c>"None"</c>, <c>"Structure"</c>,
     /// <c>"StructureWithNames"</c>, <c>"Scene"</c>, <c>"SceneWithNames"</c>).
     /// </summary>
+    /// <remarks>
+    /// The numbers are not in the order of the levels on purpose: 1 and 2 are what the first builds with this option called
+    /// <c>NamesOnly</c> and <c>All</c>, so a value a project stored as a number (a serialized field) still means what it sent then.
+    /// </remarks>
     public enum SceneGraphCapture
     {
         /// <summary>No managed tree: the report carries the native view hierarchy only.</summary>
@@ -23,13 +27,13 @@ namespace Bugsee.Contracts.Options
         /// The managed tree with component type names only: no object or scene names, and no positioning data at all (no
         /// <c>bounds</c> on any node, no <c>scene</c> block). Names are not read from the engine.
         /// </summary>
-        Structure = 1,
+        Structure = 3,
 
         /// <summary>
         /// <see cref="Structure"/> plus the names of the objects and of the loaded scenes. Names are still withheld under secure
         /// rectangles (positions are computed for that test and not sent).
         /// </summary>
-        StructureWithNames = 2,
+        StructureWithNames = 1,
 
         /// <summary>
         /// The default. The managed tree with component type names and 2D <c>bounds</c>, plus the <c>scene</c> block: the cameras and
@@ -37,13 +41,13 @@ namespace Bugsee.Contracts.Options
         /// device pose and the geometry of the AR planes and meshes the app renders. No object or scene names: they are not read from
         /// the engine.
         /// </summary>
-        Scene = 3,
+        Scene = 4,
 
         /// <summary>
         /// <see cref="Scene"/> plus the names of the objects and of the loaded scenes (withheld under secure rectangles). Reading a name
         /// allocates a string per object on the main thread, so a capture reads fewer objects of a large scene in its time window.
         /// </summary>
-        SceneWithNames = 4
+        SceneWithNames = 2
     }
 
     /// <summary>Reads and writes <see cref="SceneGraphCapture"/> as it appears in the launch options.</summary>
