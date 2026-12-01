@@ -445,6 +445,17 @@ namespace Bugsee.Sample
                         StartCoroutine(VhScaleE2E.Run(_e2eScenario == "vhscaleunsliced", VhScaleE2E.ParseCounts(ReadE2EValue("bugsee_vh_counts", "BUGSEE_E2E_VH_COUNTS"))));
                     }
                     break;
+                case "vhscaleupload":
+                    // Builds a synthetic scene of N objects (bugsee_vh_counts, default 2000,5000,20000) in front of the main camera for each N and uploads
+                    // one manual report titled e2e-vhscale-<N>-<runId>, to open the stored view tree and its scene block in the web viewer.
+                    if (_e2ePhase == 0 && _e2eTimer >= 5f && (Bugsee.IsLaunched || _e2eTimer >= 60f))
+                    {
+                        _e2ePhase = 99;
+                        var uploadCounts = ReadE2EValue("bugsee_vh_counts", "BUGSEE_E2E_VH_COUNTS");
+                        StartCoroutine(VhScaleE2E.RunUpload(_e2eRunId, VhScaleE2E.ParseCounts(uploadCounts, VhScaleE2E.DefaultUploadCounts),
+                            double.TryParse(ReadE2EValue("bugsee_vh_slice_ms", "BUGSEE_E2E_VH_SLICE_MS"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var slice) && slice >= 0 ? slice : 1000));
+                    }
+                    break;
                 case "vhsecurescale":
                     // Secure rectangle over a named uGUI card at the native and at half the resolution: the same nodes must be secured (issue #291).
                     if (_e2ePhase == 0 && _e2eTimer >= 5f && (Bugsee.IsLaunched || _e2eTimer >= 60f))
