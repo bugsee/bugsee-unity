@@ -350,8 +350,153 @@ namespace Bugsee.Sample
             Time("GetType().Name", go => { if (go.TryGetComponent<Transform>(out var tr)) sink += tr.GetType().Name.Length; });
             CheckReads(all);
             Debug.Log("[VHSCALE] cost us/call over " + all.Count + " objects: " + string.Join(" ", lines) + " (sink " + sink + ")");
+            Alternatives(all, cam);
             UnityEngine.Object.Destroy(root);
             yield return null;
+        }
+
+        // The walk's managed per-node work against what it replaced, in nanoseconds per call on this device (best of three passes), over
+        // the same objects. Old way then new way: cmp.unityNull / cmp.refNull, cmp.GetType+Dictionary / cmp.GetType+TypeCache / cmp.is ...
+        // else TypeCache (cmp.GetType alone and cmp.is x4, the four type tests the walk made per component, are the parts), seen.HashSet /
+        // seen.IdSet, the two budget rows, the two box rows. The clock and the go/transform rows are single reads the walk makes, or could
+        // make instead (activeSelf). Logged as `[VHSCALE] alt ns/call`.
+        static void Alternatives(List<GameObject> all, Camera cam)
+        {
+            var comps = new List<Component>();
+            var scratch = new List<Component>();
+            var ids = new int[all.Count];
+            for (var i = 0; i < all.Count; i++)
+            {
+                ids[i] = all[i].GetInstanceID();
+                all[i].GetComponents(typeof(Component), scratch);
+                comps.AddRange(scratch);
+            }
+
+            var lines = new List<string>();
+            long sink = 0;
+            var sw = new System.Diagnostics.Stopwatch();
+            void Best(string label, int calls, Action pass)
+            {
+                var best = double.MaxValue;
+                for (var rep = 0; rep < 3; rep++)
+                {
+                    sw.Restart();
+                    pass();
+                    sw.Stop();
+                    best = Math.Min(best, sw.Elapsed.TotalMilliseconds);
+                }
+
+                lines.Add(label + "=" + (best * 1e6 / Math.Max(calls, 1)).ToString("F0", CultureInfo.InvariantCulture));
+            }
+
+            // Unity's == (asks the object whether its native half exists) against a reference comparison, per component
+            Best("cmp.unityNull", comps.Count, () => { for (var i = 0; i < comps.Count; i++) if (comps[i] == null) sink++; });
+            Best("cmp.refNull", comps.Count, () => { for (var i = 0; i < comps.Count; i++) if ((object)comps[i] == null) sink++; });
+            // the type of a component and what it is called: GetType alone, with the old Dictionary<Type, string>, with the per-type cache
+            Best("cmp.GetType", comps.Count, () => { for (var i = 0; i < comps.Count; i++) if (comps[i].GetType() == null) sink++; });
+            var names = new Dictionary<Type, string>();
+            Best("cmp.GetType+Dictionary", comps.Count, () =>
+            {
+                for (var i = 0; i < comps.Count; i++)
+                {
+                    var type = comps[i].GetType();
+                    if (!names.TryGetValue(type, out var name)) { name = type.Name; names[type] = name; }
+                    sink += name.Length;
+                }
+            });
+            var cache = new ManagedViewTypeCache(t => typeof(Renderer).IsAssignableFrom(t) ? 4 : 0);
+            Best("cmp.GetType+TypeCache", comps.Count, () => { for (var i = 0; i < comps.Count; i++) sink += cache.Of(comps[i].GetType()).Name.Length; });
+            Best("cmp.is MeshFilter|CanvasRenderer|MeshRenderer else TypeCache", comps.Count, () =>
+            {
+                for (var i = 0; i < comps.Count; i++)
+                {
+                    var c = comps[i];
+                    if (c is MeshFilter) sink += 10;
+                    else if (c is CanvasRenderer) continue;
+                    else if (c is MeshRenderer) sink += 12;
+                    else sink += cache.Of(c.GetType()).Name.Length;
+                }
+            });
+            Best("cmp.is x4", comps.Count, () =>
+            {
+                for (var i = 0; i < comps.Count; i++)
+                {
+                    var c = comps[i];
+                    if (c is Transform) continue;
+                    if (c is CanvasRenderer) continue;
+                    if (c is Canvas) sink++;
+                    if (c is Renderer) sink++;
+                }
+            });
+            // the set of ids read
+            Best("seen.HashSet", ids.Length, () => { var set = new HashSet<int>(ids.Length); for (var i = 0; i < ids.Length; i++) if (set.Add(ids[i])) sink++; });
+            Best("seen.IdSet", ids.Length, () => { var set = new ManagedViewIdSet(ids.Length); for (var i = 0; i < ids.Length; i++) if (set.Add(ids[i])) sink++; });
+            // the clock, as the slice and the budget ask it (a delegate that calls a delegate), and bare
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            Func<double> now = () => clock.ElapsedTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            var limit = double.MaxValue;
+            Func<bool> expired = () => now() >= limit;
+            const int reads = 20000;
+            Best("clock.delegates", reads, () => { for (var i = 0; i < reads; i++) if (expired()) sink++; });
+            Best("clock.bare", reads, () => { for (var i = 0; i < reads; i++) sink += System.Diagnostics.Stopwatch.GetTimestamp() & 1; });
+            var budget = new ManagedViewBudget(maxNodes: int.MaxValue, expired: expired);
+            Best("budget.IsExhausted+TryTake", reads, () => { for (var i = 0; i < reads; i++) if (!budget.IsExhausted && budget.TryTake(1)) sink++; });
+            Best("budget.IsExhausted+TryTakeAfterCheck", reads, () => { for (var i = 0; i < reads; i++) if (!budget.IsExhausted && budget.TryTakeAfterCheck(1)) sink++; });
+            if (cam != null)
+            {
+                // a renderer's box on screen: eight corners through TryProject (and the Dictionary<Camera, ...> lookup per node), and TryProjectBox
+                var view = cam.worldToCameraMatrix;
+                var proj = cam.projectionMatrix;
+                var v = new float[16];
+                var q = new float[16];
+                for (var r = 0; r < 4; r++)
+                for (var c = 0; c < 4; c++) { v[r * 4 + c] = view[r, c]; q[r * 4 + c] = proj[r, c]; }
+                var px = cam.pixelRect;
+                var projection = new ManagedViewProjection(v, q, px.x, px.y, px.width, px.height);
+                var byCamera = new Dictionary<Camera, ManagedViewProjection> { { cam, projection } };
+                var corners = new Vector3[8];
+                var f = cam.transform.position + cam.transform.forward * 20f;
+                Best("box.8xTryProject+Dictionary", ids.Length, () =>
+                {
+                    for (var i = 0; i < ids.Length; i++)
+                    {
+                        if (cam == null) continue;
+                        byCamera.TryGetValue(cam, out var p);
+                        var k = 0;
+                        for (var sx = -1; sx <= 1; sx += 2)
+                        for (var sy = -1; sy <= 1; sy += 2)
+                        for (var sz = -1; sz <= 1; sz += 2)
+                            corners[k++] = new Vector3(f.x + sx * 0.5f, f.y + sy * 0.5f, f.z + sz * 0.5f);
+                        float minX = float.MaxValue, minY = float.MaxValue, maxX = float.MinValue, maxY = float.MinValue;
+                        for (var n = 0; n < 8; n++)
+                        {
+                            if (!p.TryProject(corners[n].x, corners[n].y, corners[n].z, out var x, out var y)) break;
+                            if (float.IsNaN(x) || float.IsNaN(y)) break;
+                            if (x < minX) minX = x;
+                            if (x > maxX) maxX = x;
+                            if (y < minY) minY = y;
+                            if (y > maxY) maxY = y;
+                        }
+
+                        sink += (long)(maxX - minX) + (long)(maxY - minY);
+                    }
+                });
+                Best("box.TryProjectBox", ids.Length, () =>
+                {
+                    for (var i = 0; i < ids.Length; i++)
+                        if (projection.TryProjectBox(f.x, f.y, f.z, 0.5f, 0.5f, 0.5f, out var minX, out var minY, out var maxX, out var maxY)) sink += (long)(maxX - minX) + (long)(maxY - minY);
+                });
+            }
+
+            // the native reads the walk could swap or drop: activeSelf for activeInHierarchy, the layer, a second childCount
+            Best("go.activeInHierarchy", all.Count, () => { for (var i = 0; i < all.Count; i++) if (all[i].activeInHierarchy) sink++; });
+            Best("go.activeSelf", all.Count, () => { for (var i = 0; i < all.Count; i++) if (all[i].activeSelf) sink++; });
+            Best("go.layer", all.Count, () => { for (var i = 0; i < all.Count; i++) sink += all[i].layer; });
+            Best("go.unityNull", all.Count, () => { for (var i = 0; i < all.Count; i++) if (all[i] == null) sink++; });
+            var transforms = all.ConvertAll(go => go.transform);
+            Best("transform.childCount", transforms.Count, () => { for (var i = 0; i < transforms.Count; i++) sink += transforms[i].childCount; });
+            Best("transform.gameObject", transforms.Count, () => { for (var i = 0; i < transforms.Count; i++) if ((object)transforms[i].gameObject != null) sink++; });
+            Debug.Log("[VHSCALE] alt ns/call over " + all.Count + " objects, " + comps.Count + " components: " + string.Join(" ", lines) + " (sink " + sink + ")");
         }
 
         const int SyntheticLayer = 31;

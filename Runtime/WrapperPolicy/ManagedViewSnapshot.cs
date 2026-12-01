@@ -26,13 +26,14 @@ namespace Bugsee.WrapperPolicy
         bool[] _hasBounds;
         bool[] _truncated;
         float[] _box; // x, y, width, height per node
-        readonly List<string> _components;
+        string[] _components; // the shown component names of every node, in node order
+        int _componentTotal;
 
         public ManagedViewSnapshot(int capacity = 512)
         {
             if (capacity < 4) capacity = 4;
             // About two shown names per node: the list starts at what it always did, and at two per node for a snapshot sized for a big scene.
-            _components = new List<string>(capacity > ManagedViewSnapshotSizing.MinCapacity ? capacity * 2 : 256);
+            _components = new string[capacity > ManagedViewSnapshotSizing.MinCapacity ? capacity * 2 : 256];
             _id = new long[capacity];
             _idText = new string[capacity];
             _parent = new int[capacity];
@@ -123,18 +124,22 @@ namespace Bugsee.WrapperPolicy
                 throw new ArgumentOutOfRangeException(nameof(parent), "a node follows its parent; only the first node has none");
             if (_count == _id.Length) Grow();
             var i = _count++;
+            // The arrays are never reused and only grow, so a new node's slots still hold what they were allocated with: no component, no
+            // bounds, not truncated, a zero box and a null id text are not stored again.
             _id[i] = id;
-            _idText[i] = idText;
+            if (idText != null) _idText[i] = idText;
             _parent[i] = parent;
             _className[i] = className;
             _name[i] = name;
-            _componentStart[i] = _components.Count;
-            _componentCount[i] = 0;
-            _hasBounds[i] = false;
-            _truncated[i] = false;
-            var b = i * 4;
-            _box[b] = _box[b + 1] = _box[b + 2] = _box[b + 3] = 0f;
+            _componentStart[i] = _componentTotal;
             return i;
+        }
+
+        void GrowComponents(int needed)
+        {
+            var n = _components.Length * 2;
+            if (n < needed) n = needed;
+            Array.Resize(ref _components, n);
         }
 
         /// <summary>Appends a component type name to the node just added (up to <see cref="MaxShownComponents"/>; the rest are ignored).</summary>
@@ -142,7 +147,8 @@ namespace Bugsee.WrapperPolicy
         {
             if (node != _count - 1) throw new ArgumentException("components go to the node just added", nameof(node));
             if (_componentCount[node] >= MaxShownComponents) return;
-            _components.Add(typeName);
+            if (_componentTotal == _components.Length) GrowComponents(_componentTotal + 1);
+            _components[_componentTotal++] = typeName;
             _componentCount[node]++;
         }
 
@@ -189,7 +195,7 @@ namespace Bugsee.WrapperPolicy
                 else if (shown > 1)
                 {
                     var parts = new string[shown];
-                    _components.CopyTo(_componentStart[i], parts, 0, shown);
+                    Array.Copy(_components, _componentStart[i], parts, 0, shown);
                     node.Components = string.Join(",", parts);
                 }
                 if (_hasBounds[i])
