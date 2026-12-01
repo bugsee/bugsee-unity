@@ -312,7 +312,7 @@ namespace Bugsee.WrapperPolicy.Tests
                 () => now, worker.Add, (d, a) => new Timer(_ => { }, null, Timeout.Infinite, Timeout.Infinite),
                 b => src, x => { }, () => 1.0, _ => { });
             var replies = new List<string>();
-            engine.Submit(new ManagedViewRequests.Once(replies.Add), 1000.0, () => 1f, false, SceneGraphCapture.All);
+            engine.Submit(new ManagedViewRequests.Once(replies.Add), 1000.0, () => 1f, false, SceneGraphCapture.SceneWithNames);
             now = 1100; engine.Pump();
             now = 1300; engine.Pump(); // past the snapshot deadline, the scene still unread
             Assert.That(worker.Count, Is.EqualTo(1));
@@ -331,7 +331,7 @@ namespace Bugsee.WrapperPolicy.Tests
             var engine = new ManagedViewCaptureEngine(
                 () => now, worker.Add, (d, a) => new Timer(_ => { }, null, Timeout.Infinite, Timeout.Infinite),
                 b => new SlowSource(snapshot), x => { }, () => 1.0, _ => { });
-            engine.Submit(new ManagedViewRequests.Once(_ => { }), 1000.0, () => 1f, false, withScene ? SceneGraphCapture.All : SceneGraphCapture.NamesOnly);
+            engine.Submit(new ManagedViewRequests.Once(_ => { }), 1000.0, () => 1f, false, withScene ? SceneGraphCapture.SceneWithNames : SceneGraphCapture.StructureWithNames);
             now = 1100; engine.Pump();
             now = 1180; engine.Pump();
             now = 1230; engine.Pump(); // the next frame would land at 1280: past 250 ms, inside 290 ms
@@ -512,7 +512,7 @@ namespace Bugsee.WrapperPolicy.Tests
                     () => { if (++clockReads == fireAt && timer != null) timer(); return 1000.0; },
                     worker.Add, (d, a) => { timer = a; return new Timer(_ => { }, null, Timeout.Infinite, Timeout.Infinite); },
                     b => new SceneSource(snapshot), x => { }, () => 1.0, _ => { });
-                engine.Submit(new ManagedViewRequests.Once(replies.Add), 1000.0, () => 1f, false, SceneGraphCapture.All);
+                engine.Submit(new ManagedViewRequests.Once(replies.Add), 1000.0, () => 1f, false, SceneGraphCapture.SceneWithNames);
                 engine.Pump();
                 foreach (var w in worker.ToArray()) w();
                 Assert.That(replies.Count, Is.EqualTo(1), "fire at read " + fireAt + ": answered exactly once");
@@ -537,9 +537,9 @@ namespace Bugsee.WrapperPolicy.Tests
                 b => { var src = new SlowSource(snapshot); sources.Add(src); return src; }, x => { }, () => 1.0, _ => { });
             var first = new List<string>();
             var second = new List<string>();
-            engine.Submit(new ManagedViewRequests.Once(first.Add), 1000.0, () => 1f, false, SceneGraphCapture.All);
-            engine.Submit(new ManagedViewRequests.Once(second.Add), 1000.0, () => 1f, false, SceneGraphCapture.NamesOnly);
-            Assert.That(sources.Count, Is.EqualTo(2), "the NamesOnly request started its own capture");
+            engine.Submit(new ManagedViewRequests.Once(first.Add), 1000.0, () => 1f, false, SceneGraphCapture.SceneWithNames);
+            engine.Submit(new ManagedViewRequests.Once(second.Add), 1000.0, () => 1f, false, SceneGraphCapture.StructureWithNames);
+            Assert.That(sources.Count, Is.EqualTo(2), "the request at another level started its own capture");
             Assert.That(first, Is.EqualTo(new string[] { null }), "the capture at the old level was answered null, not given to the new request");
         }
 
@@ -740,7 +740,7 @@ namespace Bugsee.WrapperPolicy.Tests
         }
 
         [Test]
-        public void NamesOnlyWritesNoBoundsAnywhereAndWithholdsTheSameNamesAsAll()
+        public void WithoutPositionsNoBoundsAreWrittenAnywhereAndTheSameNamesAreWithheld()
         {
             var all = ManagedViewTreeJson.Write(TreeSnapshot().ToTree(), Secure, 1, 1f, null, out var securedAll, out _, new ManagedViewWriteOptions());
             var names = ManagedViewTreeJson.Write(TreeSnapshot().ToTree(), Secure, 1, 1f, null, out var securedNames, out _, new ManagedViewWriteOptions { EmitBounds = false });
@@ -824,11 +824,11 @@ namespace Bugsee.WrapperPolicy.Tests
                 () => 1000.0, worker.Add, (d, a) => new Timer(_ => { }, null, Timeout.Infinite, Timeout.Infinite),
                 budget => { seen = budget.Level; return new SceneSource(snapshot); }, x => { }, () => 1.0, stats.Add);
             var replies = new List<string>();
-            engine.Submit(new ManagedViewRequests.Once(replies.Add), 1000.0, () => 1f, false, SceneGraphCapture.All);
+            engine.Submit(new ManagedViewRequests.Once(replies.Add), 1000.0, () => 1f, false, SceneGraphCapture.SceneWithNames);
             engine.Pump();
             Assert.That(worker.Count, Is.EqualTo(1));
             worker[0]();
-            Assert.That(seen, Is.EqualTo(SceneGraphCapture.All));
+            Assert.That(seen, Is.EqualTo(SceneGraphCapture.SceneWithNames));
             Assert.That(replies.Count, Is.EqualTo(1));
             Assert.That(JsonDocument.Parse(replies[0]).RootElement.GetProperty("scene").GetProperty("objects").GetArrayLength(), Is.EqualTo(2));
             Assert.That(stats[0].Scene, Is.True);
@@ -846,7 +846,7 @@ namespace Bugsee.WrapperPolicy.Tests
             var engine = new ManagedViewCaptureEngine(
                 () => now, a => { }, (d, a) => new Timer(_ => { }, null, Timeout.Infinite, Timeout.Infinite),
                 b => { budget = b; return new SceneSource(TreeSnapshot()); }, x => { }, () => 1.0, _ => { });
-            engine.Submit(new ManagedViewRequests.Once(_ => { }), 1000.0, () => 1f, false, SceneGraphCapture.All);
+            engine.Submit(new ManagedViewRequests.Once(_ => { }), 1000.0, () => 1f, false, SceneGraphCapture.SceneWithNames);
             Assert.That(budget.IsExhausted, Is.False, "the walk's first read, right at the request");
             now = 1000 + ManagedViewRequests.TreeWithSceneDeadlineMs - 1;
             Assert.That(budget.IsExhausted, Is.False);
@@ -872,7 +872,7 @@ namespace Bugsee.WrapperPolicy.Tests
             var engine = new ManagedViewCaptureEngine(
                 () => now, a => { }, (d, a) => new Timer(_ => { }, null, Timeout.Infinite, Timeout.Infinite),
                 b => { budget = b; return new SceneSource(TreeSnapshot()); }, x => { }, () => 1.0, _ => { });
-            engine.Submit(new ManagedViewRequests.Once(_ => { }), 1000.0, () => 1f, false, SceneGraphCapture.All);
+            engine.Submit(new ManagedViewRequests.Once(_ => { }), 1000.0, () => 1f, false, SceneGraphCapture.SceneWithNames);
             now = 1000 + 160; // the walk's first read comes a frame late
             Assert.That(budget.IsExhausted, Is.False, "the tree is not cut before it read anything");
             now = 1000 + 250;
@@ -889,7 +889,7 @@ namespace Bugsee.WrapperPolicy.Tests
             var engine = new ManagedViewCaptureEngine(
                 () => now, a => { }, (d, a) => new Timer(_ => { }, null, Timeout.Infinite, Timeout.Infinite),
                 b => { budget = b; b.KeepWholeTreeWindow(); return new SceneSource(TreeSnapshot()); }, x => { }, () => 1.0, _ => { });
-            engine.Submit(new ManagedViewRequests.Once(_ => { }), 1000.0, () => 1f, false, SceneGraphCapture.All);
+            engine.Submit(new ManagedViewRequests.Once(_ => { }), 1000.0, () => 1f, false, SceneGraphCapture.SceneWithNames);
             now = 1000 + ManagedViewRequests.SnapshotDeadlineMs - 1;
             Assert.That(budget.IsExhausted, Is.False, "no scene to read: the tree is not cut at 150 ms");
             now = 1000 + ManagedViewRequests.TreeWithSceneDeadlineMs + 20;
@@ -907,10 +907,10 @@ namespace Bugsee.WrapperPolicy.Tests
             var engine = new ManagedViewCaptureEngine(
                 () => now, a => { }, (d, a) => new Timer(_ => { }, null, Timeout.Infinite, Timeout.Infinite),
                 b => { budget = b; return new SceneSource(TreeSnapshot()); }, x => { }, () => 1.0, _ => { });
-            engine.Submit(new ManagedViewRequests.Once(_ => { }), 1000.0, () => 1f, false, SceneGraphCapture.NamesOnly);
+            engine.Submit(new ManagedViewRequests.Once(_ => { }), 1000.0, () => 1f, false, SceneGraphCapture.StructureWithNames);
             now = 1000 + ManagedViewRequests.SnapshotDeadlineMs - 1;
             Assert.That(budget.IsExhausted, Is.False);
-            Assert.That(budget.Level, Is.EqualTo(SceneGraphCapture.NamesOnly));
+            Assert.That(budget.Level, Is.EqualTo(SceneGraphCapture.StructureWithNames));
         }
 
         [Test]
@@ -924,20 +924,26 @@ namespace Bugsee.WrapperPolicy.Tests
                 () => 1000.0, worker.Add, (d, a) => new Timer(_ => { }, null, Timeout.Infinite, Timeout.Infinite),
                 b => new SceneSource(snapshot), x => { }, () => 1.0, _ => { });
             var replies = new List<string>();
-            engine.Submit(new ManagedViewRequests.Once(replies.Add), 1000.0, () => 1f, true, SceneGraphCapture.All);
+            engine.Submit(new ManagedViewRequests.Once(replies.Add), 1000.0, () => 1f, true, SceneGraphCapture.SceneWithNames);
             Assert.That(replies, Is.Empty, "inline only for a small snapshot, scene included");
             Assert.That(worker.Count, Is.EqualTo(1));
         }
 
         // ---- the option ----
 
-        [TestCase(null, SceneGraphCapture.All, true)]
-        [TestCase("All", SceneGraphCapture.All, true)]
-        [TestCase("NamesOnly", SceneGraphCapture.NamesOnly, true)]
+        [TestCase(null, SceneGraphCapture.Scene, true)]
+        [TestCase("Scene", SceneGraphCapture.Scene, true)]
+        [TestCase("SceneWithNames", SceneGraphCapture.SceneWithNames, true)]
+        [TestCase("Structure", SceneGraphCapture.Structure, true)]
+        [TestCase("StructureWithNames", SceneGraphCapture.StructureWithNames, true)]
         [TestCase("none", SceneGraphCapture.None, true)]
-        [TestCase("names_only", SceneGraphCapture.NamesOnly, true)]
-        [TestCase("Names-Only", SceneGraphCapture.NamesOnly, true)]
+        [TestCase("scene_with_names", SceneGraphCapture.SceneWithNames, true)]
+        [TestCase("Structure-With-Names", SceneGraphCapture.StructureWithNames, true)]
+        [TestCase(" scene ", SceneGraphCapture.Scene, true)]
         [TestCase("Everything", SceneGraphCapture.None, false)]
+        [TestCase("Names", SceneGraphCapture.None, false)]
+        [TestCase("WithNames", SceneGraphCapture.None, false)]
+        [TestCase("SceneWithName", SceneGraphCapture.None, false)]
         [TestCase("", SceneGraphCapture.None, false)]
         [TestCase(2, SceneGraphCapture.None, false)]
         public void TheOptionValueIsReadByName(object value, SceneGraphCapture expected, bool recognized)
@@ -949,8 +955,13 @@ namespace Bugsee.WrapperPolicy.Tests
         [Test]
         public void TheEnumValuesAreReadAsTheyAre()
         {
-            Assert.That(SceneGraphCaptureOption.Parse(SceneGraphCapture.NamesOnly, out var ok), Is.EqualTo(SceneGraphCapture.NamesOnly));
-            Assert.That(ok, Is.True);
+            foreach (SceneGraphCapture level in Enum.GetValues(typeof(SceneGraphCapture)))
+            {
+                Assert.That(SceneGraphCaptureOption.Parse(level, out var known), Is.EqualTo(level));
+                Assert.That(known, Is.True);
+            }
+
+            bool ok;
             Assert.That(SceneGraphCaptureOption.Parse((SceneGraphCapture)9, out ok), Is.EqualTo(SceneGraphCapture.None));
             Assert.That(ok, Is.False);
         }
@@ -959,23 +970,209 @@ namespace Bugsee.WrapperPolicy.Tests
         public void TheLaunchOptionIsStoredByConstantNameUnderTheUnityPrefix()
         {
             Assert.That(Options.CaptureSceneGraph, Is.EqualTo("com.bugsee.option.unity.capture-scene-graph"));
-            var map = new AndroidLaunchOptions { CaptureSceneGraph = SceneGraphCapture.NamesOnly }.ToDictionary();
-            Assert.That(map[Options.CaptureSceneGraph], Is.EqualTo("NamesOnly"));
+            var map = new AndroidLaunchOptions { CaptureSceneGraph = SceneGraphCapture.StructureWithNames }.ToDictionary();
+            Assert.That(map[Options.CaptureSceneGraph], Is.EqualTo("StructureWithNames"));
             var ios = new IOSLaunchOptions { CaptureSceneGraph = SceneGraphCapture.None }.ToDictionary();
             Assert.That(ios[Options.CaptureSceneGraph], Is.EqualTo("None"));
-            var built = new OptionsBuilder().CaptureSceneGraph(SceneGraphCapture.All).Build();
-            Assert.That(built[Options.CaptureSceneGraph], Is.EqualTo("All"));
+            var built = new OptionsBuilder().CaptureSceneGraph(SceneGraphCapture.SceneWithNames).Build();
+            Assert.That(built[Options.CaptureSceneGraph], Is.EqualTo("SceneWithNames"));
+            Assert.That(new OptionsBuilder().CaptureSceneGraph(SceneGraphCapture.Scene).Build()[Options.CaptureSceneGraph], Is.EqualTo("Scene"));
+            Assert.That(new OptionsBuilder().CaptureSceneGraph(SceneGraphCapture.Structure).Build()[Options.CaptureSceneGraph], Is.EqualTo("Structure"));
             foreach (SceneGraphCapture level in Enum.GetValues(typeof(SceneGraphCapture)))
                 Assert.That(SceneGraphCaptureOption.Parse(SceneGraphCaptureOption.ToWire(level), out _), Is.EqualTo(level));
         }
 
         [Test]
-        public void AnUndefinedLevelIsNeverWrittenAsAll()
+        public void AnUndefinedLevelIsNeverWrittenAsALevel()
         {
             var wire = SceneGraphCaptureOption.ToWire((SceneGraphCapture)5);
-            Assert.That(wire, Is.Not.EqualTo("All"));
+            Assert.That(wire, Is.EqualTo("5"));
             Assert.That(SceneGraphCaptureOption.Parse(wire, out var ok), Is.EqualTo(SceneGraphCapture.None));
             Assert.That(ok, Is.False);
+            Assert.That(SceneGraphCaptureOption.SendsNames((SceneGraphCapture)5), Is.False);
+            Assert.That(SceneGraphCaptureOption.SendsPositions((SceneGraphCapture)5), Is.False);
+        }
+
+        [Test]
+        public void TheDefaultSendsPositionsAndNoNames()
+        {
+            Assert.That(SceneGraphCaptureOption.Default, Is.EqualTo(SceneGraphCapture.Scene));
+            Assert.That(SceneGraphCaptureOption.SendsNames(SceneGraphCaptureOption.Default), Is.False);
+            Assert.That(SceneGraphCaptureOption.SendsPositions(SceneGraphCaptureOption.Default), Is.True);
+            Assert.That(new ManagedViewBudget().Level, Is.EqualTo(SceneGraphCapture.Scene), "a budget made without a level is the default one, not one with names");
+        }
+
+        // The two facets of every level: names and positions are chosen independently.
+        [TestCase(SceneGraphCapture.None, false, false)]
+        [TestCase(SceneGraphCapture.Structure, false, false)]
+        [TestCase(SceneGraphCapture.StructureWithNames, true, false)]
+        [TestCase(SceneGraphCapture.Scene, false, true)]
+        [TestCase(SceneGraphCapture.SceneWithNames, true, true)]
+        public void EveryLevelSaysWhetherItSendsNamesAndPositions(SceneGraphCapture level, bool names, bool positions)
+        {
+            Assert.That(SceneGraphCaptureOption.SendsNames(level), Is.EqualTo(names));
+            Assert.That(SceneGraphCaptureOption.SendsPositions(level), Is.EqualTo(positions));
+        }
+
+        // The names builds before the rename wrote. Each is read as what it sent then (both sent names), never as more.
+        [TestCase("NamesOnly", SceneGraphCapture.StructureWithNames)]
+        [TestCase("names_only", SceneGraphCapture.StructureWithNames)]
+        [TestCase("Names-Only", SceneGraphCapture.StructureWithNames)]
+        [TestCase("All", SceneGraphCapture.SceneWithNames)]
+        [TestCase("all", SceneGraphCapture.SceneWithNames)]
+        public void TheEarlierValueNamesAreReadAsWhatTheySent(string value, SceneGraphCapture expected)
+        {
+            Assert.That(SceneGraphCaptureOption.Parse(value, out var ok), Is.EqualTo(expected));
+            Assert.That(ok, Is.True);
+            Assert.That(SceneGraphCaptureOption.ToWire(expected), Is.Not.EqualTo(value), "the earlier name is read, never written");
+        }
+
+        [Test]
+        public void TheValueNamesAWarningListsAreTheEnumNames()
+        {
+            Assert.That(SceneGraphCaptureOption.ValueNames, Is.EqualTo(string.Join(", ", Enum.GetNames(typeof(SceneGraphCapture)))));
+        }
+
+        // What reaches the reply at each level, through the engine: the same snapshot every time, one that holds names, boxes and a scene
+        // and says it may emit them all (as if a walk had read everything). The level of the capture alone decides what is written.
+        [TestCase(SceneGraphCapture.Structure, false, false)]
+        [TestCase(SceneGraphCapture.StructureWithNames, true, false)]
+        [TestCase(SceneGraphCapture.Scene, false, true)]
+        [TestCase(SceneGraphCapture.SceneWithNames, true, true)]
+        public void TheReplyCarriesNamesOnlyAtTheWithNamesLevels(SceneGraphCapture level, bool names, bool positions)
+        {
+            var snapshot = TreeSnapshot();
+            snapshot.Scene = Fixture();
+            var worker = new List<Action>();
+            var engine = new ManagedViewCaptureEngine(
+                () => 1000.0, worker.Add, (d, a) => new Timer(_ => { }, null, Timeout.Infinite, Timeout.Infinite),
+                b => new SceneSource(snapshot), x => { }, () => 1.0, _ => { });
+            var replies = new List<string>();
+            engine.Submit(new ManagedViewRequests.Once(replies.Add), 1000.0, () => 1f, false, level);
+            engine.Pump();
+            foreach (var w in worker.ToArray()) w();
+            Assert.That(replies.Count, Is.EqualTo(1));
+            var json = replies[0];
+            JsonDocument.Parse(json);
+            Assert.That(json.Contains("\"name\""), Is.EqualTo(names));
+            Assert.That(json.Contains("Public crate"), Is.EqualTo(names));
+            Assert.That(json.Contains("Secret crate"), Is.EqualTo(names));
+            Assert.That(json.Contains("\"bounds\""), Is.EqualTo(positions));
+            Assert.That(JsonDocument.Parse(json).RootElement.TryGetProperty("scene", out _), Is.EqualTo(positions), "the scene block goes with the positions");
+            var marked = JsonDocument.Parse(json).RootElement.TryGetProperty("names_omitted", out var marker);
+            Assert.That(marked, Is.EqualTo(!names), "the root says when the reply was made without names, and only then");
+            if (marked) Assert.That(marker.ValueKind, Is.EqualTo(JsonValueKind.True));
+            Assert.That(json, Does.Contain("\"components\":\"MeshRenderer\""), "the component type names are in every tree");
+            Assert.That(json, Does.Contain("\"class_name\":\"MeshRenderer\""), "a node without a name is still labelled by its class");
+        }
+
+        [Test]
+        public void AWalkThatReadNoNamesWritesNoneWhateverTheLevel()
+        {
+            var snapshot = TreeSnapshot();
+            snapshot.EmitNames = false;
+            var worker = new List<Action>();
+            var engine = new ManagedViewCaptureEngine(
+                () => 1000.0, worker.Add, (d, a) => new Timer(_ => { }, null, Timeout.Infinite, Timeout.Infinite),
+                b => new SceneSource(snapshot), x => { }, () => 1.0, _ => { });
+            var replies = new List<string>();
+            engine.Submit(new ManagedViewRequests.Once(replies.Add), 1000.0, () => 1f, false, SceneGraphCapture.SceneWithNames);
+            engine.Pump();
+            foreach (var w in worker.ToArray()) w();
+            Assert.That(replies.Count, Is.EqualTo(1));
+            Assert.That(replies[0], Does.Not.Contain("crate"));
+        }
+
+        [Test]
+        public void WithoutNamesTheTreeIsTheSameJsonMinusTheNameKeys()
+        {
+            var with = ManagedViewTreeJson.Write(TreeSnapshot().ToTree(), null, 0, 1f, null, out _, out _, new ManagedViewWriteOptions());
+            var without = ManagedViewTreeJson.Write(TreeSnapshot().ToTree(), null, 0, 1f, null, out _, out _, new ManagedViewWriteOptions { EmitNames = false });
+            Assert.That(without, Does.Not.Contain("\"name\""));
+            Assert.That(without.Replace(",\"names_omitted\":true", string.Empty),
+                Is.EqualTo(with.Replace("\"name\":\"Secret crate\",", string.Empty).Replace("\"name\":\"Public crate\",", string.Empty)), "apart from the root's marker");
+            foreach (var node in JsonDocument.Parse(without).RootElement.GetProperty("subitems").EnumerateArray())
+            {
+                Assert.That(node.GetProperty("class_name").GetString(), Is.EqualTo("MeshRenderer"));
+                Assert.That(node.GetProperty("options").GetProperty("components").GetString(), Is.EqualTo("MeshRenderer"));
+                Assert.That(node.GetProperty("options").TryGetProperty("name", out _), Is.False);
+            }
+        }
+
+        // The marker of a reply without names (specs: sdk/wrapper-data-requests): on the root, only there, only when true.
+        [Test]
+        public void TheRootSaysWhenNamesWereOmittedAndOnlyTheRoot()
+        {
+            Assert.That(ManagedViewTreeJson.NamesOmittedKey, Is.EqualTo("names_omitted"), "the wire name: a spec key, pinned");
+            var without = ManagedViewTreeJson.Write(TreeSnapshot().ToTree(), null, 0, 1f, null, out _, out _, new ManagedViewWriteOptions { EmitNames = false });
+            var root = JsonDocument.Parse(without).RootElement;
+            Assert.That(root.GetProperty("names_omitted").ValueKind, Is.EqualTo(JsonValueKind.True));
+            foreach (var node in root.GetProperty("subitems").EnumerateArray())
+                Assert.That(node.TryGetProperty("names_omitted", out _), Is.False, "a root-only key");
+            Assert.That(without.Split(new[] { "names_omitted" }, StringSplitOptions.None).Length, Is.EqualTo(2), "written once");
+        }
+
+        [Test]
+        public void AReplyWithNamesCarriesNoMarker_AsEveryReplyBeforeTheMarkerExisted()
+        {
+            var with = ManagedViewTreeJson.Write(TreeSnapshot().ToTree(), null, 0, 1f, null, out _, out _, new ManagedViewWriteOptions());
+            var plain = ManagedViewTreeJson.Write(TreeSnapshot().ToTree(), null, 0, 1f);
+            Assert.That(with, Does.Not.Contain("names_omitted"));
+            Assert.That(plain, Does.Not.Contain("names_omitted"), "the writer without options writes the tree it always wrote");
+            Assert.That(with, Is.EqualTo(plain));
+        }
+
+        [Test]
+        public void TheMarkerIsThereWhateverElseTheRootCarries()
+        {
+            // With a secure rectangle over everything, with positions left out, on a tree cut by its deadline and beside a scene block.
+            var secured = ManagedViewTreeJson.Write(TreeSnapshot().ToTree(), new[] { 0, 0, 5000, 5000 }, 1, 1f, null, out _, out _, new ManagedViewWriteOptions { EmitNames = false });
+            Assert.That(JsonDocument.Parse(secured).RootElement.GetProperty("names_omitted").GetBoolean(), Is.True);
+            var structure = ManagedViewTreeJson.Write(TreeSnapshot().ToTree(), null, 0, 1f, null, out _, out _, new ManagedViewWriteOptions { EmitNames = false, EmitBounds = false });
+            Assert.That(JsonDocument.Parse(structure).RootElement.GetProperty("names_omitted").GetBoolean(), Is.True);
+            Assert.That(structure, Does.Not.Contain("bounds"));
+            // (the writer asks its deadline every 16th node: a tree big enough to be asked, and so to be cut)
+            var big = new ManagedViewSnapshot(4);
+            var bigRoot = big.Add(ManagedViewSnapshot.NoParent, 0, null, "UnityPlayer", null);
+            big.SetBounds(bigRoot, 0, 0, 100, 100);
+            for (var i = 0; i < 40; i++) big.Add(bigRoot, 10 + i, null, "Node", "n" + i);
+            var cut = JsonDocument.Parse(ManagedViewTreeJson.Write(big.ToTree(), null, 0, 1f, () => true, out _, out var wasCut, new ManagedViewWriteOptions { EmitNames = false })).RootElement;
+            Assert.That(wasCut, Is.True, "the deadline did cut this tree");
+            Assert.That(cut.GetProperty("truncated").GetBoolean(), Is.True);
+            Assert.That(cut.GetProperty("names_omitted").GetBoolean(), Is.True);
+            Assert.That(cut.GetProperty("subitems").GetArrayLength(), Is.LessThan(40));
+            string treeOnly = null;
+            var opts = new ManagedViewWriteOptions { EmitNames = false, Scene = ManagedViewSceneBuilder.Build(Fixture()), OnTreeWritten = j => treeOnly = j };
+            var withScene = JsonDocument.Parse(ManagedViewTreeJson.Write(TreeSnapshot().ToTree(), null, 0, 1f, null, out _, out _, opts)).RootElement;
+            Assert.That(withScene.GetProperty("names_omitted").GetBoolean(), Is.True);
+            Assert.That(withScene.TryGetProperty("scene", out _), Is.True);
+            Assert.That(JsonDocument.Parse(treeOnly).RootElement.GetProperty("names_omitted").GetBoolean(), Is.True, "the tree-only fallback says it too");
+        }
+
+        [Test]
+        public void ANodeWithNeitherNameNorComponentsWritesNoOptionsAndIsLabelledGameObject()
+        {
+            var t = new ManagedViewSnapshot(4);
+            var root = t.Add(ManagedViewSnapshot.NoParent, 0, null, "UnityPlayer", null);
+            t.SetBounds(root, 0, 0, 100, 100);
+            t.Add(root, 7, null, null, "Hero 1");
+            var json = ManagedViewTreeJson.Write(t.ToTree(), null, 0, 1f, null, out _, out _, new ManagedViewWriteOptions { EmitNames = false });
+            var kid = JsonDocument.Parse(json).RootElement.GetProperty("subitems")[0];
+            Assert.That(kid.GetProperty("class_name").GetString(), Is.EqualTo("GameObject"));
+            Assert.That(kid.TryGetProperty("options", out _), Is.False);
+            Assert.That(json, Does.Not.Contain("Hero"));
+        }
+
+        [Test]
+        public void WithoutNamesASecureRectangleStillWithholdsTheComponentLists()
+        {
+            var json = ManagedViewTreeJson.Write(TreeSnapshot().ToTree(), Secure, 1, 1f, null, out var secured, out _, new ManagedViewWriteOptions { EmitNames = false });
+            var withNames = ManagedViewTreeJson.Write(TreeSnapshot().ToTree(), Secure, 1, 1f, null, out var securedWithNames, out _, new ManagedViewWriteOptions());
+            Assert.That(secured, Is.EqualTo(securedWithNames), "the same nodes are protected");
+            var kids = JsonDocument.Parse(json).RootElement.GetProperty("subitems");
+            Assert.That(kids[0].TryGetProperty("options", out _), Is.False, "under the rectangle: no component list either");
+            Assert.That(kids[1].GetProperty("options").GetProperty("components").GetString(), Is.EqualTo("MeshRenderer"));
+            Assert.That(withNames, Does.Contain("Public crate"));
         }
 
         [Test]
@@ -998,9 +1195,9 @@ namespace Bugsee.WrapperPolicy.Tests
         [Test]
         public void TheOptionReachesNativeUnchangedOnBothPlatforms()
         {
-            var options = new Dictionary<string, object> { [Options.CaptureSceneGraph] = "NamesOnly" };
-            Assert.That(OptionPlatformGate.ForIos(options)[Options.CaptureSceneGraph], Is.EqualTo("NamesOnly"));
-            Assert.That(OptionPlatformGate.ForAndroid(options)[Options.CaptureSceneGraph], Is.EqualTo("NamesOnly"));
+            var options = new Dictionary<string, object> { [Options.CaptureSceneGraph] = "SceneWithNames" };
+            Assert.That(OptionPlatformGate.ForIos(options)[Options.CaptureSceneGraph], Is.EqualTo("SceneWithNames"));
+            Assert.That(OptionPlatformGate.ForAndroid(options)[Options.CaptureSceneGraph], Is.EqualTo("SceneWithNames"));
         }
     }
 }

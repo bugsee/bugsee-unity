@@ -13,7 +13,7 @@ namespace Bugsee.WrapperPolicy
         /// <summary>Overrides <see cref="Id"/> on the wire, for nodes whose id comes from another counter (a scene handle can equal an instance id).</summary>
         public string IdText;
         public string ClassName;
-        /// <summary>The GameObject's name. A free-text label, so it is withheld for protected nodes.</summary>
+        /// <summary>The GameObject's name, or null when the level sends no names (it is then never read). A free-text label, so it is withheld for protected nodes.</summary>
         public string Name;
         /// <summary>The component type names on the object, comma separated. Code identifiers, never content.</summary>
         public string Components;
@@ -49,7 +49,7 @@ namespace Bugsee.WrapperPolicy
         /// <param name="sceneExpired">When the whole snapshot's time is spent: the 3D scene is read between the two. Null: the same as <paramref name="expired"/>.</param>
         public ManagedViewBudget(
             int maxNodes = DefaultMaxNodes, int maxDepth = DefaultMaxDepth, Func<bool> expired = null, Func<bool> sceneExpired = null,
-            SceneGraphCapture level = SceneGraphCapture.All, Func<bool> wholeWindowExpired = null)
+            SceneGraphCapture level = SceneGraphCaptureOption.Default, Func<bool> wholeWindowExpired = null)
         {
             _wholeWindowExpired = wholeWindowExpired;
             _maxNodes = maxNodes;
@@ -59,7 +59,7 @@ namespace Bugsee.WrapperPolicy
             Level = level;
         }
 
-        /// <summary>What the capture sends: the walk reads the 3D scene only for <c>All</c> and computes boxes for the secure-rectangle test for any level above <c>None</c>.</summary>
+        /// <summary>What the capture sends: the walk reads the 3D scene only for the <c>Scene</c> levels, reads names only for the <c>WithNames</c> levels, and computes boxes for the secure-rectangle test for any level above <c>None</c>.</summary>
         public SceneGraphCapture Level { get; }
 
         /// <summary>
@@ -131,8 +131,13 @@ namespace Bugsee.WrapperPolicy
     /// <summary>What a <c>vh</c> reply adds to or leaves out of the plain tree, and what the write reports back.</summary>
     public sealed class ManagedViewWriteOptions
     {
-        /// <summary>False: no node writes <c>bounds</c> (<c>SceneGraphCapture.NamesOnly</c>); the boxes still decide which names are withheld.</summary>
+        /// <summary>False: no node writes <c>bounds</c> (the <c>Structure</c> levels of <c>SceneGraphCapture</c>); the boxes still decide which names and component lists are withheld.</summary>
         public bool EmitBounds = true;
+        /// <summary>
+        /// False: no node writes <c>options.name</c> (the levels of <c>SceneGraphCapture</c> without names), and the root says so with
+        /// <c>"names_omitted":true</c> (<see cref="ManagedViewTreeJson.NamesOmittedKey"/>). The walk does not read names then; this is the writer's own guarantee.
+        /// </summary>
+        public bool EmitNames = true;
         /// <summary>The scene to write as the root's <c>scene</c> key, or null for none.</summary>
         public ManagedViewSceneDocument Scene;
         /// <summary>Builds the scene when the tree has been written in full, so the conversion only spends the time the tree left; used when <see cref="Scene"/> is null.</summary>
@@ -155,7 +160,7 @@ namespace Bugsee.WrapperPolicy
     /// [x, y, w, h], optional id, options, subitems), the shape the viewer reads (specs: sdk/wrapper-data-requests).
     /// The SDK stores the reply byte for byte and never looks inside it, so the privacy rules are applied here: no
     /// text content ever reaches a node, and a node whose box overlaps a secure rectangle loses its name and component
-    /// list (it still writes class_name, which is the first component type, and its bounds). Each node is judged by its own box (a full-screen container overlaps, its far-away children do not). The
+    /// list (it still writes class_name, which is the type of the component that names the node (ManagedViewLabel), and its bounds). Each node is judged by its own box (a full-screen container overlaps, its far-away children do not). The
     /// bugsee_protected_view flag is deliberately not written: the viewer draws it as a secured region, and a container
     /// that merely overlaps a rectangle is not one.
     /// </summary>
@@ -163,6 +168,14 @@ namespace Bugsee.WrapperPolicy
     {
         /// <summary>The wire name of the flow this reply belongs to.</summary>
         public const string DataType = "vh";
+
+        /// <summary>
+        /// The root node's marker for a reply made without object names (specs: sdk/wrapper-data-requests, "Object names"): <c>"names_omitted":true</c>,
+        /// written only when true, like the tree's other flags. It tells a consumer that no node carries a name because the producer was
+        /// set not to send any, which a missing <c>options.name</c> alone cannot say (a node under a secure rectangle has none either).
+        /// A reply without the key makes no statement (every reply before the marker existed, and every reply with names).
+        /// </summary>
+        public const string NamesOmittedKey = "names_omitted";
 
         // A walk never nests deeper than the budget allows; the writer holds its own bound so a hand-built tree cannot overflow it.
         const int MaxWriteDepth = 64;
@@ -207,7 +220,7 @@ namespace Bugsee.WrapperPolicy
             var ctx = new WriteContext
             {
                 Sb = new StringBuilder(4096), Rects = secureRects, RectCount = secureCount, Scale = pixelsPerNativeUnit, Expired = expired,
-                Options = options, EmitBounds = options == null || options.EmitBounds,
+                Options = options, EmitBounds = options == null || options.EmitBounds, EmitNames = options == null || options.EmitNames,
             };
             WriteNode(ctx, root, 1);
             protectedNodes = ctx.Protected;
@@ -271,6 +284,7 @@ namespace Bugsee.WrapperPolicy
             public bool Cut;
             public ManagedViewWriteOptions Options;
             public bool EmitBounds;
+            public bool EmitNames;
         }
 
         static void WriteNode(WriteContext ctx, ManagedViewNode node, int depth)
@@ -284,12 +298,13 @@ namespace Bugsee.WrapperPolicy
             float x = node.RX, y = node.RY, w = node.RW, h = node.RH;
             // Geometry that cannot be placed cannot be proven clear of a secure rectangle, so with any registered it counts as covered.
             var isProtected = rectCount > 0 && (!hasBounds || Overlaps(rects, rectCount, x, y, w, h));
-            if (isProtected && (!string.IsNullOrEmpty(node.Name) || !string.IsNullOrEmpty(node.Components))) ctx.Protected++;
+            var hasName = ctx.EmitNames && !string.IsNullOrEmpty(node.Name);
+            if (isProtected && (hasName || !string.IsNullOrEmpty(node.Components))) ctx.Protected++;
 
             sb.Append('{');
             sb.Append("\"id\":").Append(JsonWire.String(node.IdText ?? node.Id.ToString(CultureInfo.InvariantCulture)));
             sb.Append(",\"class_name\":").Append(JsonWire.String(string.IsNullOrEmpty(node.ClassName) ? "GameObject" : node.ClassName));
-            // The key is absent when positions are not sent (NamesOnly: the box above only decided which labels are withheld) and for a node whose
+            // The key is absent when positions are not sent (the Structure levels: the box above only decided which labels are withheld) and for a node whose
             // position is unknown, never [0, 0, 0, 0]: the spec makes `bounds` optional for exactly these two cases.
             if (ctx.EmitBounds && hasBounds)
             {
@@ -301,7 +316,9 @@ namespace Bugsee.WrapperPolicy
                 sb.Append(']');
             }
 
-            var withName = !isProtected && !string.IsNullOrEmpty(node.Name);
+            if (depth == 1 && !ctx.EmitNames) sb.Append(",\"").Append(NamesOmittedKey).Append("\":true");
+
+            var withName = !isProtected && hasName;
             var withComponents = !isProtected && !string.IsNullOrEmpty(node.Components);
             if (withName || withComponents)
             {

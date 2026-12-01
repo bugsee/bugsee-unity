@@ -1287,8 +1287,9 @@ namespace Bugsee.Sample
             throw new ArgumentException("E2E StableB " + marker);
         }
 
-        // "bugsee_scene_graph" / BUGSEE_E2E_SCENE_GRAPH = none | namesonly | all (the vhscene scenario); unset keeps the SDK's default (All). A value
-        // that is none of the three goes in as written, to see the wrapper refuse it.
+        // "bugsee_scene_graph" / BUGSEE_E2E_SCENE_GRAPH = none | structure | structurewithnames | scene | scenewithnames (the vhscene and vhscale
+        // scenarios); unset keeps the wrapper's default (Scene: no object names). Anything else goes in as written: the earlier names
+        // (namesonly, all) to see the wrapper read them as what they sent, a typo to see it refuse it.
         static void ApplySceneGraphOption(BugseeLaunchOptions options)
         {
             var value = ReadE2EValue("bugsee_scene_graph", "BUGSEE_E2E_SCENE_GRAPH");

@@ -177,10 +177,14 @@ namespace Bugsee.Contracts.Options
 
         /// <summary>
         /// Unity only: how much of the Unity scene goes into the managed view hierarchy of a report. Omit for the default,
-        /// <see cref="SceneGraphCapture.All"/>: the tree with names and 2D bounds plus the 3D scene (cameras and bounding boxes of the
-        /// visible objects). <see cref="SceneGraphCapture.NamesOnly"/> sends the tree with names and no positions of any kind,
-        /// <see cref="SceneGraphCapture.None"/> sends no managed tree. The native <c>CaptureViewHierarchy</c> option still gates all of it.
-        /// With the default an AR app ships the pose of its camera and the boxes of the AR geometry it renders: set a lower level to opt out.
+        /// <see cref="SceneGraphCapture.Scene"/>: the tree with component type names and 2D bounds plus the 3D scene (cameras and
+        /// bounding boxes of the visible objects), without object names. <see cref="SceneGraphCapture.Structure"/> sends the tree with
+        /// no positions of any kind, <see cref="SceneGraphCapture.None"/> sends no managed tree. Object and scene names are read and
+        /// sent only by <see cref="SceneGraphCapture.SceneWithNames"/> and <see cref="SceneGraphCapture.StructureWithNames"/>: they are
+        /// off by default to keep the capture cheap and steady (a name is a string allocation per object on the main thread).
+        /// The native <c>CaptureViewHierarchy</c> option still gates all of it.
+        /// With the default an AR app ships the pose of its camera and the boxes of the AR geometry it renders: set a
+        /// <c>Structure</c> level or <c>None</c> to opt out.
         /// </summary>
         public SceneGraphCapture CaptureSceneGraph
         {

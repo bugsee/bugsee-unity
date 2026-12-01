@@ -1,5 +1,8 @@
 using System.Collections;
+using System.Collections.Generic;
 using Bugsee.Contracts.Options;
+using Bugsee.Internal;
+using Bugsee.WrapperPolicy;
 using UnityEngine;
 
 namespace Bugsee.Sample
@@ -46,6 +49,7 @@ namespace Bugsee.Sample
                     Debug.Log("[Sample] vh SKIP CaptureViewHierarchy is off in this launch (preset minimal or privacy): the SDK never asks");
                     yield break;
                 }
+                ManagedViewDiagnostics.KeepReplies = true; // the reply says how many of its nodes carry a label (see the floor below)
                 for (var i = 0; i < 2; i++)
                 {
                     var before = _replies;
@@ -60,9 +64,14 @@ namespace Bugsee.Sample
                 Check("tree is non-empty JSON", _chars > 100, "chars=" + _chars);
                 Check("capture call to reply stayed inside the SDK's 500 ms window", _slowest < WindowMs, "slowest=" + _slowest + " ms");
                 Check("no node is secured while no secure rectangle is registered", _secured == 0, "secured=" + _secured);
+                // Only a node with a label can lose one. With names nearly every node has one; at the default level of CaptureSceneGraph
+                // (no names) an object without a component, and a scene node, has none. The floor below is a share of the labelled nodes.
+                var labelledShare = LabelledShare(ManagedViewDiagnostics.LastReply);
+                Debug.Log("[Sample] vh labelled share of the nodes without a rectangle=" + labelledShare.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
 
-                // Secure rectangle over the whole screen: every named node loses its name or component list (counted by the
-                // wrapper's log line). Removed in the finally below even when the coroutine is stopped.
+                // Secure rectangle over the whole screen: every node with a label loses it (its component list, and its name at the levels of
+                // CaptureSceneGraph that send names; counted by the wrapper's log line). At the default level a node without a component
+                // has no label and is not counted. Removed in the finally below even when the coroutine is stopped.
                 // Unity screen space, so Resolution Scaling cannot leave part of the surface uncovered (queued to the next frame).
                 var rect = new Rect(0, 0, Screen.width, Screen.height);
                 _rect = rect;
@@ -73,9 +82,10 @@ namespace Bugsee.Sample
                 yield return Capture();
                 Check("capture with a secure rectangle answered with a tree", _replies > withRect, "replies=" + _replies);
                 // The walk is sliced per frame, so how many nodes a capture reaches varies (a development build reads 50-170); the nodes
-                // it reaches first include ones outside the screen, which a screen-sized rectangle does not cover. A quarter is the floor.
+                // it reaches first include ones outside the screen, which a screen-sized rectangle does not cover. A quarter of the nodes
+                // that carry a label is the floor (with names that is a quarter of nearly all nodes).
                 Check("many nodes under the screen-sized rectangle lost their name or components",
-                    _secured > 0 && _secured * 4 >= _nodes, "secured=" + _secured + " nodes=" + _nodes);
+                    _secured > 0 && _secured * 4 >= _nodes * labelledShare, "secured=" + _secured + " nodes=" + _nodes + " labelled share=" + labelledShare.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
                 RemoveRect();
 
                 yield return new WaitForSecondsRealtime(1f);
@@ -87,9 +97,30 @@ namespace Bugsee.Sample
             finally
             {
                 RemoveRect();
+                ManagedViewDiagnostics.KeepReplies = false;
                 Application.logMessageReceived -= OnLog;
                 Debug.Log("[Sample] vh e2e done failures=" + _failures);
             }
+        }
+
+        // The share of a reply's nodes that carry a label (a name or a component list); 1 when the reply cannot be read, which keeps the
+        // floor where it was.
+        static float LabelledShare(string json)
+        {
+            var root = json == null ? null : JsonRead.Object(json);
+            if (root == null) return 1f;
+            int nodes = 0, labelled = 0;
+            CountLabelled(root, ref nodes, ref labelled);
+            return nodes == 0 ? 1f : (float)labelled / nodes;
+        }
+
+        static void CountLabelled(Dictionary<string, object> node, ref int nodes, ref int labelled)
+        {
+            nodes++;
+            if (node.TryGetValue("options", out var o) && o is Dictionary<string, object> od && (od.ContainsKey("name") || od.ContainsKey("components"))) labelled++;
+            if (node.TryGetValue("subitems", out var kids) && kids is List<object> list)
+                foreach (var k in list)
+                    if (k is Dictionary<string, object> kd) CountLabelled(kd, ref nodes, ref labelled);
         }
 
         /// <summary>

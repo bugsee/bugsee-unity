@@ -20,9 +20,11 @@ namespace Bugsee.Sample
     /// camera, overlay) with named children. It asks the SDK for the managed view hierarchy, reads the JSON the wrapper replied
     /// (<see cref="ManagedViewDiagnostics.LastReply"/>) and checks the cameras, the boxes (against the values the spec prescribes and against
     /// the engine's own transforms), that a box projected through the emitted camera lies inside its node's <c>bounds</c>, that a
-    /// screen-sized secure rectangle withholds every name and leaves the geometry, and the launch option: the level comes from the launch options
-    /// (<c>bugsee_scene_graph</c> / <c>BUGSEE_E2E_SCENE_GRAPH</c> = none | namesonly | all; unset = the default, All): None answers nothing,
-    /// NamesOnly answers a tree with names and no <c>bounds</c> and no <c>scene</c>. The reply is also written to
+    /// screen-sized secure rectangle withholds every label (name and component list) and leaves the geometry, and the launch option: the level
+    /// comes from the launch options (<c>bugsee_scene_graph</c> / <c>BUGSEE_E2E_SCENE_GRAPH</c> = none | structure | structurewithnames | scene |
+    /// scenewithnames, or the earlier names namesonly | all; unset = the default, Scene): None answers nothing, the Structure levels answer a
+    /// tree with no <c>bounds</c> and no <c>scene</c>, and only the WithNames levels carry a <c>name</c> on any node (without them every node
+    /// is still there, labelled by its class and its component list). The reply is also written to
     /// <c>persistentDataPath/vh-scene-&lt;level&gt;.json</c> (a development build: <c>run-as</c> on Android). Logs <c>[Sample] vhscene PASS|FAIL</c>
     /// lines and <c>done failures=N</c>; also works in a release build.
     /// </summary>
@@ -31,6 +33,8 @@ namespace Bugsee.Sample
         sealed class Runner : MonoBehaviour { }
 
         static int _failures;
+        // Of the 13 fixture objects, those that carry a component besides their transform (the parent, the world label and the overlay card do not).
+        const int FixtureObjectsWithComponents = 10;
 
         /// <param name="configured">What the launch was given for the option (the intent extra or environment variable), null for the default: the
         /// native SDKs do not echo the wrapper's own <c>unity.*</c> keys back, so the scenario is told what it launched with.</param>
@@ -55,7 +59,7 @@ namespace Bugsee.Sample
             var created = new List<GameObject>();
             var hidden = new List<GameObject>();
             Rect? rect = null;
-            var level = SceneGraphCapture.All;
+            var level = SceneGraphCaptureOption.Default;
             try
             {
                 level = SceneGraphCaptureOption.Parse(configured, out var recognized);
@@ -85,22 +89,69 @@ namespace Bugsee.Sample
 
                 var root = json == null ? null : JsonRead.Object(json);
                 if (!Check("a managed tree was answered and is valid JSON", root != null, "chars=" + (json == null ? 0 : json.Length))) yield break;
-                Check("a named node is in the tree with its name", json.Contains("\"VhCubeA\""), "no VhCubeA");
-                Check("the overlay canvas card is in the tree", json.Contains("\"VhOverlayCard\""), "no VhOverlayCard");
-
-                if (level == SceneGraphCapture.NamesOnly)
+                var withNames = SceneGraphCaptureOption.SendsNames(level);
+                var withPositions = SceneGraphCaptureOption.SendsPositions(level);
+                var cube = Node(root, Id(fx.BoxA));
+                var cardNode = Node(root, Id(fx.Card));
+                Check("the cube is in the tree under its id", cube != null, "no node " + Id(fx.BoxA));
+                Check("the overlay canvas card is in the tree under its id", cardNode != null, "no node " + Id(fx.Card));
+                if (cube != null)
                 {
-                    Check("NamesOnly: no node carries bounds", !json.Contains("\"bounds\""), "found \"bounds\"");
-                    Check("NamesOnly: no scene block", !root.ContainsKey("scene") && !json.Contains("\"scene\""), "found scene");
-                    Check("NamesOnly: no zeroed bounds", !json.Contains("[0,0,0,0]"), "found [0,0,0,0]");
+                    // Labelled without a name too: the class is the main component's type, and the component list is in options.
+                    var options = cube.TryGetValue("options", out var co) ? co as Dictionary<string, object> : null;
+                    var components = options != null && options.TryGetValue("components", out var cl) ? cl as string : null;
+                    // (the class is the component that says best what the object is: of a primitive cube's MeshFilter and MeshRenderer, the renderer)
+                    var className = cube.TryGetValue("class_name", out var cn) ? cn as string : null;
+                    Check("the cube is labelled by its class and its component list",
+                        className == "MeshRenderer" && components != null && components.StartsWith("MeshFilter,") && components.Contains("MeshRenderer"),
+                        "class_name=" + (className ?? "none") + " components=" + (components ?? "none"));
+                    // An object with the app's own script is named by it, whatever else it carries (the runner object of this scenario).
+                    var runner = Node(root, Id(host));
+                    Check("an object with a script of the app is labelled by the script", runner != null && (runner.TryGetValue("class_name", out var rc) ? rc as string : null) == "Runner",
+                        "class_name=" + (runner != null && runner.TryGetValue("class_name", out var shown) ? shown : "no node"));
+                    var cam = Node(root, Id(fx.Cam1.gameObject));
+                    Check("a camera is labelled Camera", cam != null && (cam.TryGetValue("class_name", out var cc) ? cc as string : null) == "Camera",
+                        "class_name=" + (cam != null && cam.TryGetValue("class_name", out var camShown) ? camShown : "no node"));
+                    Check("an object without a component is labelled RectTransform or GameObject",
+                        cardNode != null && (cardNode.TryGetValue("class_name", out var kc) ? kc as string : null) == "RectTransform",
+                        "class_name=" + (cardNode != null && cardNode.TryGetValue("class_name", out var cardShown) ? cardShown : "no node"));
+                }
+
+                // The root's marker (specs: sdk/wrapper-data-requests): there, and true, exactly when the level sends no names; on no other node.
+                var marked = root.TryGetValue(ManagedViewTreeJson.NamesOmittedKey, out var marker);
+                Check("the root carries names_omitted exactly when the level sends no names", marked == !withNames && (!marked || (marker is bool flag && flag)),
+                    "present=" + marked + " value=" + (marked ? marker : "none"));
+                Check("names_omitted is written once, on the root", json.Split(new[] { "\"" + ManagedViewTreeJson.NamesOmittedKey + "\"" }, StringSplitOptions.None).Length == (withNames ? 1 : 2));
+
+                var names = new List<string>();
+                CollectNames(root, names);
+                if (withNames)
+                {
+                    Check("WithNames: the cube and the card carry their names", json.Contains("\"VhCubeA\"") && json.Contains("\"VhOverlayCard\""), "names=" + string.Join(",", names));
+                    Check("WithNames: a loaded scene carries its name", SceneNodeNames(root) > 0, "no Scene node with a name");
+                }
+                else
+                {
+                    Check("no names: no node carries a name", names.Count == 0 && !json.Contains("\"name\""), "names=" + string.Join(",", names));
+                    Check("no names: no object name of the fixture is anywhere in the reply", !json.Contains("VhCubeA") && !json.Contains("VhOverlayCard") && !json.Contains("VhSceneRunner"), "found a fixture name");
+                    Check("no names: no scene name either", SceneNodeNames(root) == 0, "a Scene node has a name");
+                }
+
+                if (!withPositions)
+                {
+                    Check("Structure: no node carries bounds", !json.Contains("\"bounds\""), "found \"bounds\"");
+                    Check("Structure: no scene block", !root.ContainsKey("scene") && !json.Contains("\"scene\""), "found scene");
+                    Check("Structure: no zeroed bounds", !json.Contains("[0,0,0,0]"), "found [0,0,0,0]");
                 }
                 else
                 {
                     CheckScene(root, json, fx);
                 }
 
-                // A secure rectangle over the whole screen: every name goes, in both levels, and the geometry of the scene stays.
-                var count = level == SceneGraphCapture.All ? SceneObjects(root).Count : -1;
+                // A secure rectangle over the whole screen: every label (name and component list) goes, at every level, and the geometry of the scene stays.
+                var labelled = new List<string>();
+                CollectLabelled(root, labelled);
+                var count = withPositions ? SceneObjects(root).Count : -1;
                 rect = new Rect(0, 0, Screen.width, Screen.height);
                 Bugsee.AddSecureScreenRectangle(rect.Value);
                 yield return null;
@@ -112,14 +163,31 @@ namespace Bugsee.Sample
                 {
                     // A node whose box lies wholly outside the screen is not under the rectangle and keeps its name (a cube beside the view on a
                     // portrait screen): the engine says which fixture objects those are, from their own renderer bounds, and nothing else may keep one.
+                    // The nodes are matched by id, so the check is the same with and without names.
+                    var byId = new Dictionary<string, GameObject>();
+                    foreach (var go in fx.ByName.Values) byId[Id(go)] = go;
+                    // The rectangle takes labels, never nodes: a reply that dropped the fixture would have nothing left to leak and must not pass.
+                    var missing = new List<string>();
+                    foreach (var id in byId.Keys)
+                        if (Node(securedRoot, id) == null) missing.Add(id);
+                    Check("every fixture object is still a node of the tree under the rectangle", missing.Count == 0, "missing ids=" + string.Join(",", missing));
                     var kept = new List<string>();
-                    CollectNames(securedRoot, kept);
+                    CollectLabelled(securedRoot, kept);
                     var leaked = new List<string>();
-                    foreach (var name in kept)
-                        if (!fx.ByName.TryGetValue(name, out var go) || OnScreen(go)) leaked.Add(name);
-                    Check("a screen-sized secure rectangle withholds the name of every node on the screen", kept.Count < fx.ByName.Count && leaked.Count == 0,
-                        "kept=" + string.Join(",", kept) + " on-screen among them=" + string.Join(",", leaked));
-                    if (level == SceneGraphCapture.All)
+                    foreach (var id in kept)
+                        if (!byId.TryGetValue(id, out var go) || OnScreen(go)) leaked.Add(id);
+                    var labelledFixture = labelled.FindAll(byId.ContainsKey).Count; // of the fixture's own objects, before the rectangle
+                    Check("a screen-sized secure rectangle withholds the name and the component list of every node on the screen",
+                        // (with names every fixture object had a label before the rectangle; without them only those with a component:
+                        // the two cameras, the four cubes, the sprite and the three canvases)
+                        labelledFixture == (withNames ? fx.ByName.Count : FixtureObjectsWithComponents) && kept.Count < labelledFixture && leaked.Count == 0,
+                        "fixture objects labelled before=" + labelledFixture + " (all nodes: " + labelled.Count + ") kept=" + string.Join(",", kept) + " on-screen among them=" + string.Join(",", leaked));
+                    var keptNames = new List<string>();
+                    CollectNames(securedRoot, keptNames);
+                    Check("under the rectangle a name is only on a fixture object the engine puts off the screen",
+                        withNames ? keptNames.TrueForAll(n => fx.ByName.TryGetValue(n, out var named) && !OnScreen(named)) : keptNames.Count == 0,
+                        "names=" + string.Join(",", keptNames));
+                    if (withPositions)
                     {
                         var after = SceneObjects(securedRoot);
                         Check("the scene keeps its geometry under the rectangle (same objects)", after.Count == count && count > 0, "before=" + count + " after=" + after.Count);
@@ -155,7 +223,7 @@ namespace Bugsee.Sample
         sealed class Fixture
         {
             public Camera Cam1, Cam2;
-            public GameObject BoxA, BoxB, Nested, Mirrored, Sprite, WorldCanvas, CameraCanvas, OverlayCanvas;
+            public GameObject BoxA, BoxB, Nested, Mirrored, Sprite, WorldCanvas, CameraCanvas, OverlayCanvas, Card;
             public readonly Dictionary<string, GameObject> ByName = new Dictionary<string, GameObject>();
         }
 
@@ -241,6 +309,7 @@ namespace Bugsee.Sample
             crt.anchorMin = crt.anchorMax = new Vector2(0.5f, 0.2f);
             crt.sizeDelta = new Vector2(Screen.width * 0.3f, Screen.height * 0.05f);
             created.Add(f.OverlayCanvas);
+            f.Card = card;
             foreach (var go in new[] { c1, c2, f.BoxA, f.BoxB, parent, f.Nested, f.Mirrored, f.Sprite, f.WorldCanvas, label, f.CameraCanvas, f.OverlayCanvas, card })
                 f.ByName[go.name] = go;
             return f;
@@ -408,7 +477,7 @@ namespace Bugsee.Sample
             Check("the overlay canvas is not a scene object", ById(scene, "objects", Id(f.OverlayCanvas)) == null);
 
             // The tree keeps the overlay card with its bounds; the boxes project inside their nodes.
-            var card = FindByName(root, "VhOverlayCard");
+            var card = Node(root, Id(f.Card));
             Check("the overlay card has bounds in the tree", card != null && card.ContainsKey("bounds"));
             if (cam1 != null && bounds != null && bounds.Length == 4)
             {
@@ -424,6 +493,27 @@ namespace Bugsee.Sample
             if (node.TryGetValue("subitems", out var kids) && kids is List<object> list)
                 foreach (var k in list)
                     if (k is Dictionary<string, object> kd) CollectNames(kd, into);
+        }
+
+        // The ids of the nodes that carry a label of the object: a name or a component list (both are withheld under a secure rectangle).
+        static void CollectLabelled(Dictionary<string, object> node, List<string> into)
+        {
+            if (node.TryGetValue("options", out var o) && o is Dictionary<string, object> od && (od.ContainsKey("name") || od.ContainsKey("components"))
+                && node.TryGetValue("id", out var id) && id is string text) into.Add(text);
+            if (node.TryGetValue("subitems", out var kids) && kids is List<object> list)
+                foreach (var k in list)
+                    if (k is Dictionary<string, object> kd) CollectLabelled(kd, into);
+        }
+
+        // How many scene nodes (the root's children of class Scene) carry a name.
+        static int SceneNodeNames(Dictionary<string, object> root)
+        {
+            var n = 0;
+            if (root.TryGetValue("subitems", out var kids) && kids is List<object> list)
+                foreach (var k in list)
+                    if (k is Dictionary<string, object> kd && (kd.TryGetValue("class_name", out var c) ? c as string : null) == "Scene"
+                        && kd.TryGetValue("options", out var o) && o is Dictionary<string, object> od && od.ContainsKey("name")) n++;
+            return n;
         }
 
         // Whether the engine puts the object's renderer bounds on the screen (the main camera's view of its 8 corners); an object without a
@@ -452,15 +542,6 @@ namespace Bugsee.Sample
         {
             foreach (var kv in o)
                 yield return kv.Key + "=" + (kv.Value is List<object> l ? "[" + string.Join(",", l) + "]" : kv.Value);
-        }
-
-        static Dictionary<string, object> FindByName(Dictionary<string, object> node, string name)
-        {
-            if (node.TryGetValue("options", out var o) && o is Dictionary<string, object> od && od.TryGetValue("name", out var n) && (n as string) == name) return node;
-            if (node.TryGetValue("subitems", out var kids) && kids is List<object> list)
-                foreach (var k in list)
-                    if (k is Dictionary<string, object> kd) { var found = FindByName(kd, name); if (found != null) return found; }
-            return null;
         }
 
         // The spec's reprojection rule, in the consumer's terms: the 8 corners of the emitted box, through the emitted camera (fov, aspect,

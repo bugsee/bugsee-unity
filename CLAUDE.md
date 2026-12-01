@@ -60,7 +60,7 @@ The package wraps the native Bugsee Android SDK (Maven Central: `bugsee-android`
 
 - Native SDK versions live only in `Tools~/versions.env` and the places the update script and the repo already pin. Do not add new version pins to docs.
 - Launch options are write-only, unset keys are omitted so the native SDK owns defaults. Option names follow the Android contract; an option manifest test checks the surface against what each native SDK publishes.
-- Unity APIs are main-thread only. Work from other threads goes through `MainThreadDispatcher`; the view-hierarchy walker is time-sliced (about 5% of a frame, 500 ms request budget). Avoid per-node allocations in `ManagedViewHierarchy.cs`; `Object.name` allocates a string per read and has no non-allocating public alternative.
+- Unity APIs are main-thread only. Work from other threads goes through `MainThreadDispatcher`; the view-hierarchy walker is time-sliced (about 5% of a frame, 500 ms request budget). Avoid per-node allocations in `ManagedViewHierarchy.cs`; `Object.name` allocates a string per read and has no non-allocating public alternative, so the walker reads names only at the `WithNames` levels of `CaptureSceneGraph` (off by default; a source-text test pins this).
 - Do not use `GetHashCode()` as an object id in IL2CPP players; use `GetInstanceID()`.
 - Managed exception signatures follow `Documentation~/exception-signatures.md`; changing the recipe needs fixture updates.
 - Source-text guard tests in `Tests~/WrapperPolicy` pin call sites and wording on purpose; a failing one usually means a new call site must follow the existing pattern.

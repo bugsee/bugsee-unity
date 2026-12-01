@@ -109,10 +109,10 @@ namespace Bugsee.WrapperPolicy
         /// <see cref="ManagedViewRequests.InlineMaxNodes"/> nodes the JSON is written and the reply given before returning, as the
         /// capture always did before: no timer, no hop, no silent mode. Anything bigger goes the asynchronous way.
         /// </param>
-        /// <param name="level">What the reply carries (<c>None</c> is answered by the caller, never submitted): <c>All</c> shares the walk's time between the tree and the scene.</param>
+        /// <param name="level">What the reply carries (<c>None</c> is answered by the caller, never submitted): the <c>Scene</c> levels share the walk's time between the tree and the scene.</param>
         public void Submit(
             ManagedViewRequests.Once once, double askedAtMs, Func<float> pixelsPerNativeUnit, bool replyInlineIfSmall = false,
-            SceneGraphCapture level = SceneGraphCapture.All)
+            SceneGraphCapture level = SceneGraphCaptureOption.Default)
         {
             if (once == null) return;
             if (ManagedViewRequests.IsStale((long)askedAtMs, (long)_nowMs()))
@@ -134,7 +134,7 @@ namespace Bugsee.WrapperPolicy
             {
                 // Without a scene the tree has the whole window. With one, the tree stops at TreeWithSceneDeadlineMs so the scene is guaranteed
                 // the time up to SceneReadDeadlineMs (a tree that is done sooner leaves it more).
-                var withScene = level == SceneGraphCapture.All;
+                var withScene = SceneGraphCaptureOption.SendsPositions(level);
                 var sceneDeadline = withScene ? ManagedViewRequests.SceneReadDeadlineMs : ManagedViewRequests.SnapshotDeadlineMs;
                 double treeEnd = ManagedViewRequests.SnapshotDeadlineMs;
                 var walkStarted = false;
@@ -299,7 +299,14 @@ namespace Bugsee.WrapperPolicy
             {
                 var snapshot = job.Source.Snapshot;
                 var tree = snapshot.ToTree();
-                var options = new ManagedViewWriteOptions { EmitBounds = snapshot.EmitBounds, SceneExpired = job.WriteExpired, OnTreeWritten = json => job.TreeOnlyJson = json };
+                // Names and positions each need both: the walk says it read them and the level this capture was started for sends them
+                // (the writer adds the scene block only where it writes bounds).
+                var options = new ManagedViewWriteOptions
+                {
+                    EmitBounds = snapshot.EmitBounds && SceneGraphCaptureOption.SendsPositions(job.Level),
+                    EmitNames = snapshot.EmitNames && SceneGraphCaptureOption.SendsNames(job.Level),
+                    SceneExpired = job.WriteExpired, OnTreeWritten = json => job.TreeOnlyJson = json,
+                };
                 if (snapshot.Scene != null)
                 {
                     // Built after the tree has been written in full (inside the write), so it only spends the time the tree left.
