@@ -297,6 +297,7 @@ namespace Bugsee.Internal
         Camera _projectionCamera;                // the camera last projected with in this slice, and its matrices: most nodes in a row share one
         ManagedViewProjection _projection;
         bool _cameraAlive;                       // _camera != null, asked once per slice
+        bool _cut;                               // the budget stopped the tree (node count or deadline): the walk is unwinding
         int _slice;                              // counts Step calls: what a frame read of its transform in this slice still holds
         // What the tree walk hands to the 3D scene read (null when the capture carries no scene): the scene read walks only what the tree did not.
         readonly ManagedViewSceneFeed<Renderer, GameObject, Transform> _feed;
@@ -355,8 +356,15 @@ namespace Bugsee.Internal
             SceneManager.sceneUnloaded += OnSceneUnloaded;
         }
 
-        // Main thread (Unity raises lowMemory there): what the walk keeps per type is dropped, and read again by the next capture that meets the types.
+        // What the walk keeps per type is dropped, and read again by the next capture that meets the types. Unity raises lowMemory on the
+        // main thread; the caches are plain collections a slice may be reading, so a call from anywhere else is handed to the main thread.
         static void OnLowMemory()
+        {
+            if (MainThreadDispatcher.IsMainThread) DropTypeCaches();
+            else MainThreadDispatcher.PostIfAlive(DropTypeCaches);
+        }
+
+        static void DropTypeCaches()
         {
             Types.Clear();
             RendererKinds.Clear();
@@ -431,15 +439,14 @@ namespace Bugsee.Internal
 
                         if (!more)
                         {
-                            // A transform that is done is dropped and the clock is asked after the next node. It has no child left (at most
-                            // it read its child count: the first look in a slice), or the budget cut it (the cut lists what is left once;
-                            // a later frame reads its child count at most, and the budget's own clock), or its step threw. No more of these
-                            // in a row than the depth limit.
-                            // The end of a scene's roots read more (it checks every root, and the next scene lists its own), so the clock is
-                            // asked there as before.
+                            // A transform with no child left to read is dropped and the clock is asked after the next node: at most it read
+                            // its child count (the first look in a slice), or its step threw; no more of these in a row than the depth
+                            // limit. The clock is asked as before where a step did more: at the end of a scene's roots (every root is
+                            // checked, and the next scene lists its own) and, once the budget has cut the tree, after every frame that
+                            // is given up (the cut lists everything that is left, and the roots above it are checked on the way out).
                             var roots = _stack[_sp - 1].Roots != null;
                             _sp--;
-                            if (!roots) continue;
+                            if (!roots && !_cut) continue;
                         }
                     }
 
@@ -656,6 +663,7 @@ namespace Bugsee.Internal
         // (the node that was refused, the rest of each open frame from the innermost out, the scenes not started). Nothing is visited after the cut.
         void FeedCut(GameObject refused)
         {
+            _cut = true;
             if (_feed == null || !_feed.BeginCut(_sceneIndex)) return;
             if (refused != null) _feed.AddRemaining(refused.transform, -1);
             for (var i = _sp - 1; i >= 0; i--)

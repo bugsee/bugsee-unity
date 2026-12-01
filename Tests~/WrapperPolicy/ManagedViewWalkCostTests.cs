@@ -366,7 +366,11 @@ namespace Bugsee.WrapperPolicy.Tests
             var source = Walker();
             var step = Method(source, "public bool Step(Func<bool> sliceExpired)");
             Assert.That(step, Does.Contain("var roots = _stack[_sp - 1].Roots != null;"));
-            Assert.That(step, Does.Contain("if (!roots) continue;"), "only a transform with no child left skips the clock: the end of a scene's roots made native calls");
+            Assert.That(step, Does.Contain("if (!roots && !_cut) continue;"),
+                "only a transform with no child left skips the clock: the end of a scene's roots made native calls, and so does the unwinding after a budget cut");
+            var feedCut = Method(source, "void FeedCut(GameObject refused)");
+            Assert.That(feedCut.IndexOf("_cut = true;", StringComparison.Ordinal), Is.GreaterThan(0));
+            Assert.That(feedCut.IndexOf("_cut = true;", StringComparison.Ordinal), Is.LessThan(feedCut.IndexOf("if (_feed == null", StringComparison.Ordinal)), "also when the capture has no scene feed");
             var sceneStep = Method(source, "bool SceneStep(Func<bool> sliceExpired)");
             Assert.That(sceneStep, Does.Contain("_sceneChecks = SceneDeadlineStride - 1;"), "the scene read's deadline is asked at the first step of every slice");
             Assert.That(Method(source, "bool SceneLimitDue(ManagedViewSceneSnapshot scene)"), Does.Contain("scene.ObjectCount < MaxSceneObjectsRead &&"), "the object limit is checked at every step");
@@ -387,8 +391,11 @@ namespace Bugsee.WrapperPolicy.Tests
             var source = Walker();
             Assert.That(source, Does.Contain("Application.lowMemory += OnLowMemory;"));
             var onLowMemory = Method(source, "static void OnLowMemory()");
-            Assert.That(onLowMemory, Does.Contain("Types.Clear();"));
-            Assert.That(onLowMemory, Does.Contain("RendererKinds.Clear();"));
+            Assert.That(onLowMemory, Does.Contain("if (MainThreadDispatcher.IsMainThread) DropTypeCaches();"));
+            Assert.That(onLowMemory, Does.Contain("else MainThreadDispatcher.PostIfAlive(DropTypeCaches);"), "the caches are only touched on the main thread");
+            var drop = Method(source, "static void DropTypeCaches()");
+            Assert.That(drop, Does.Contain("Types.Clear();"));
+            Assert.That(drop, Does.Contain("RendererKinds.Clear();"));
             Assert.That(Method(source, "void Finish()"), Does.Contain("_feed.Release();"), "the objects the feed lists are not held after the walk");
         }
     }

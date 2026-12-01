@@ -112,7 +112,7 @@ namespace Bugsee.WrapperPolicy
 
         /// <summary>
         /// <see cref="TryTake"/> for the node <see cref="IsExhausted"/> was just asked about and answered false for: the clock was read
-        /// for this node a moment ago and is not read a second time (the walk asks both for every node; the deadline is 250 ms and the two
+        /// for this node a moment ago and is not read a second time (the walk asks both for every node; the deadline is 150 to 250 ms and the two
         /// reads are microseconds apart). The node count and the depth are checked as in <see cref="TryTake"/>.
         /// </summary>
         public bool TryTakeAfterCheck(int depth)
