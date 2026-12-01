@@ -346,6 +346,15 @@ namespace Bugsee.WrapperPolicy.Tests
             var stepFrame = Method(Walker(), "bool StepFrame()");
             Assert.That(Count(stepFrame, "Visit("), Is.EqualTo(2));
             Assert.That(Count(stepFrame, "if (_budget.IsExhausted)"), Is.EqualTo(2));
+            // and in that order, in the roots branch and in the child branch: guard, Visit, guard, Visit
+            var guard1 = stepFrame.IndexOf("if (_budget.IsExhausted)", StringComparison.Ordinal);
+            var visit1 = stepFrame.IndexOf("Visit(", StringComparison.Ordinal);
+            var guard2 = stepFrame.IndexOf("if (_budget.IsExhausted)", visit1, StringComparison.Ordinal);
+            var visit2 = stepFrame.IndexOf("Visit(", guard2 < 0 ? visit1 + 1 : guard2, StringComparison.Ordinal);
+            Assert.That(guard1, Is.GreaterThan(0));
+            Assert.That(visit1, Is.GreaterThan(guard1), "the roots branch asks the budget before it visits");
+            Assert.That(guard2, Is.GreaterThan(visit1), "the child branch has its own guard");
+            Assert.That(visit2, Is.GreaterThan(guard2), "and asks it before it visits");
             var components = Method(Walker(), "static string ReadComponents(GameObject go, ref Transform transform, out Canvas canvas, out Renderer renderer)");
             Assert.That(Count(components, "GetComponents("), Is.EqualTo(1));
             Assert.That(Count(components, ".GetType()"), Is.EqualTo(1));
@@ -366,8 +375,13 @@ namespace Bugsee.WrapperPolicy.Tests
             var source = Walker();
             var step = Method(source, "public bool Step(Func<bool> sliceExpired)");
             Assert.That(step, Does.Contain("var roots = _stack[_sp - 1].Roots != null;"));
-            Assert.That(step, Does.Contain("if (!roots && !_cut) continue;"),
-                "only a transform with no child left skips the clock: the end of a scene's roots made native calls, and so does the unwinding after a budget cut");
+            Assert.That(step, Does.Contain("if (!roots && !_cut && !_stepRead) continue;"),
+                "only a transform with no child left, already looked at in this slice, skips the clock: the end of a scene's roots made native calls, so does the unwinding after a budget cut, and so does a first look or a step that threw");
+            Assert.That(step.IndexOf("_stepRead = false;", StringComparison.Ordinal), Is.LessThan(step.IndexOf("more = StepFrame();", StringComparison.Ordinal)));
+            Assert.That(Count(step, "_stepRead = true;"), Is.EqualTo(1), "a step that threw");
+            var refreshed = Method(source, "bool StepFrame()");
+            Assert.That(refreshed.IndexOf("_stepRead = true;", StringComparison.Ordinal), Is.GreaterThan(refreshed.IndexOf("if (f.Slice != _slice)", StringComparison.Ordinal)));
+            Assert.That(refreshed.IndexOf("_stepRead = true;", StringComparison.Ordinal), Is.LessThan(refreshed.IndexOf("if (f.Next >= f.Count) return false;", StringComparison.Ordinal)), "the first look at a transform in a slice");
             var feedCut = Method(source, "void FeedCut(GameObject refused)");
             Assert.That(feedCut.IndexOf("_cut = true;", StringComparison.Ordinal), Is.GreaterThan(0));
             Assert.That(feedCut.IndexOf("_cut = true;", StringComparison.Ordinal), Is.LessThan(feedCut.IndexOf("if (_feed == null", StringComparison.Ordinal)), "also when the capture has no scene feed");

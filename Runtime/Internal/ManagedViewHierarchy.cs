@@ -298,6 +298,7 @@ namespace Bugsee.Internal
         ManagedViewProjection _projection;
         bool _cameraAlive;                       // _camera != null, asked once per slice
         bool _cut;                               // the budget stopped the tree (node count or deadline): the walk is unwinding
+        bool _stepRead;                          // the tree step in hand called into Unity before it found nothing left to read
         int _slice;                              // counts Step calls: what a frame read of its transform in this slice still holds
         // What the tree walk hands to the 3D scene read (null when the capture carries no scene): the scene read walks only what the tree did not.
         readonly ManagedViewSceneFeed<Renderer, GameObject, Transform> _feed;
@@ -426,6 +427,7 @@ namespace Bugsee.Internal
                     else
                     {
                         bool more;
+                        _stepRead = false;
                         try
                         {
                             more = StepFrame();
@@ -434,19 +436,20 @@ namespace Bugsee.Internal
                         {
                             // Destroyed under the walk, a missing script: this object's remaining children are lost, not the tree.
                             more = false;
+                            _stepRead = true;
                             if (_feed != null) _feed.MarkBroken(); // the scene read walks them itself
                         }
 
                         if (!more)
                         {
-                            // A transform with no child left to read is dropped and the clock is asked after the next node: at most it read
-                            // its child count (the first look in a slice), or its step threw; no more of these in a row than the depth
-                            // limit. The clock is asked as before where a step did more: at the end of a scene's roots (every root is
-                            // checked, and the next scene lists its own) and, once the budget has cut the tree, after every frame that
-                            // is given up (the cut lists everything that is left, and the roots above it are checked on the way out).
+                            // A transform with no child left to read, whose count was read earlier in this slice, is dropped without a call
+                            // into Unity: the clock is asked after the next step that makes one. It is asked as before where the step did
+                            // something: it looked at the transform again (the first look in a slice) or threw, it ended a scene's roots
+                            // (every root is checked, and the next scene lists its own), or the budget has cut the tree (the cut lists
+                            // everything that is left, and the roots above it are checked on the way out).
                             var roots = _stack[_sp - 1].Roots != null;
                             _sp--;
-                            if (!roots && !_cut) continue;
+                            if (!roots && !_cut && !_stepRead) continue;
                         }
                     }
 
@@ -565,6 +568,7 @@ namespace Bugsee.Internal
                 if (_feed != null && childCount < f.Count) _feed.MarkBroken(); // a child went away: the next one is not at the index the walk holds
                 f.Count = childCount;
                 f.Slice = _slice;
+                _stepRead = true;
             }
 
             if (f.Next >= f.Count) return false;

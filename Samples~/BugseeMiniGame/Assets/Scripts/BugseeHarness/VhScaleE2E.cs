@@ -357,7 +357,7 @@ namespace Bugsee.Sample
 
         // The walk's managed per-node work against what it replaced, in nanoseconds per call on this device (best of three passes), over
         // the same objects. Old way then new way: cmp.unityNull / cmp.refNull, cmp.GetType+Dictionary / cmp.GetType+TypeCache / cmp.is ...
-        // else TypeCache (cmp.GetType alone and cmp.is x4, the four type tests the walk made per component, are the parts), seen.HashSet /
+        // else TypeCache (the same named components in all three) (cmp.GetType alone and cmp.is x4, the four type tests the walk made per component, are the parts), seen.HashSet /
         // seen.IdSet, the two budget rows, the two box rows. The clock and the go/transform rows are single reads the walk makes, or could
         // make instead (activeSelf). Logged as `[VHSCALE] alt ns/call`.
         static void Alternatives(List<GameObject> all, Camera cam)
@@ -394,25 +394,27 @@ namespace Bugsee.Sample
             Best("cmp.refNull", comps.Count, () => { for (var i = 0; i < comps.Count; i++) if ((object)comps[i] == null) sink++; });
             // the type of a component and what it is called: GetType alone, with the old Dictionary<Type, string>, with the per-type cache
             Best("cmp.GetType", comps.Count, () => { for (var i = 0; i < comps.Count; i++) if (comps[i].GetType() == null) sink++; });
+            // The three rows that find a component's name read the same components, the ones the walk names (no transform, no canvas
+            // renderer: the walk leaves those out before it asks for a type), so they do the same work. Per component of the whole list, as the other rows.
+            var named = comps.FindAll(c => !(c is Transform) && !(c is CanvasRenderer));
             var names = new Dictionary<Type, string>();
             Best("cmp.GetType+Dictionary", comps.Count, () =>
             {
-                for (var i = 0; i < comps.Count; i++)
+                for (var i = 0; i < named.Count; i++)
                 {
-                    var type = comps[i].GetType();
+                    var type = named[i].GetType();
                     if (!names.TryGetValue(type, out var name)) { name = type.Name; names[type] = name; }
                     sink += name.Length;
                 }
             });
             var cache = new ManagedViewTypeCache(t => typeof(Renderer).IsAssignableFrom(t) ? 4 : 0);
-            Best("cmp.GetType+TypeCache", comps.Count, () => { for (var i = 0; i < comps.Count; i++) sink += cache.Of(comps[i].GetType()).Name.Length; });
-            Best("cmp.is MeshFilter|CanvasRenderer|MeshRenderer else TypeCache", comps.Count, () =>
+            Best("cmp.GetType+TypeCache", comps.Count, () => { for (var i = 0; i < named.Count; i++) sink += cache.Of(named[i].GetType()).Name.Length; });
+            Best("cmp.is MeshFilter|MeshRenderer else TypeCache", comps.Count, () =>
             {
-                for (var i = 0; i < comps.Count; i++)
+                for (var i = 0; i < named.Count; i++)
                 {
-                    var c = comps[i];
+                    var c = named[i];
                     if (c is MeshFilter) sink += 10;
-                    else if (c is CanvasRenderer) continue;
                     else if (c is MeshRenderer) sink += 12;
                     else sink += cache.Of(c.GetType()).Name.Length;
                 }
