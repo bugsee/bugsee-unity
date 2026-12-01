@@ -41,14 +41,17 @@ namespace Bugsee.WrapperPolicy
         readonly int _maxDepth;
         readonly Func<bool> _expired;
         readonly Func<bool> _sceneExpired;
+        readonly Func<bool> _wholeWindowExpired;
+        bool _wholeWindow;
         int _taken;
 
         /// <param name="expired">When the tree's share of the time is spent (the walk stops taking nodes).</param>
         /// <param name="sceneExpired">When the whole snapshot's time is spent: the 3D scene is read between the two. Null: the same as <paramref name="expired"/>.</param>
         public ManagedViewBudget(
             int maxNodes = DefaultMaxNodes, int maxDepth = DefaultMaxDepth, Func<bool> expired = null, Func<bool> sceneExpired = null,
-            SceneGraphCapture level = SceneGraphCapture.All)
+            SceneGraphCapture level = SceneGraphCapture.All, Func<bool> wholeWindowExpired = null)
         {
+            _wholeWindowExpired = wholeWindowExpired;
             _maxNodes = maxNodes;
             _maxDepth = maxDepth;
             _expired = expired;
@@ -58,6 +61,12 @@ namespace Bugsee.WrapperPolicy
 
         /// <summary>What the capture sends: the walk reads the 3D scene only for <c>All</c> and computes boxes for the secure-rectangle test for any level above <c>None</c>.</summary>
         public SceneGraphCapture Level { get; }
+
+        /// <summary>
+        /// The 3D scene has nothing to read (no enabled camera), so the tree keeps the window it has without a scene (the
+        /// <c>wholeWindowExpired</c> deadline). Call before the first node is taken.
+        /// </summary>
+        public void KeepWholeTreeWindow() { if (_wholeWindowExpired != null) _wholeWindow = true; }
 
         /// <summary>True once the time for the 3D scene read is spent.</summary>
         public bool SceneExpired => _sceneExpired != null && _sceneExpired();
@@ -75,16 +84,23 @@ namespace Bugsee.WrapperPolicy
         {
             get
             {
-                if (_taken < _maxNodes && (_expired == null || !_expired())) return false;
+                if (_taken < _maxNodes && !TimeSpent()) return false;
                 Truncated = true;
                 return true;
             }
         }
 
+        // The tree's deadline: the shorter one that leaves the scene its share, or the whole window when the scene has nothing to read.
+        bool TimeSpent()
+        {
+            var expired = _wholeWindow ? _wholeWindowExpired : _expired;
+            return expired != null && expired();
+        }
+
         /// <summary>Takes one node at <paramref name="depth"/> (the root is 1), or records that the budget cut it off.</summary>
         public bool TryTake(int depth)
         {
-            if (depth > _maxDepth || _taken >= _maxNodes || (_expired != null && _expired()))
+            if (depth > _maxDepth || _taken >= _maxNodes || TimeSpent())
             {
                 Truncated = true;
                 return false;
@@ -403,11 +419,28 @@ namespace Bugsee.WrapperPolicy
     {
         /// <summary>The SDK gives up 500 ms after the request; a walk that starts later than this cannot be used.</summary>
         public const long MaxQueueDelayMs = 250;
-        /// <summary>From the request: the main thread stops reading the scene (a scene read cut short says so).</summary>
+        /// <summary>From the request: the main thread stops reading the tree (or, without a 3D scene, the whole snapshot; a read cut short says so).</summary>
         public const long SnapshotDeadlineMs = 250;
         /// <summary>
-        /// From the request, when the capture also reads the 3D scene: the main thread stops reading it. The tree keeps its whole
-        /// <see cref="SnapshotDeadlineMs"/>; the scene gets what the tree leaves of it and this much more, so it never takes the tree's time.
+        /// From the request, when the capture also reads the 3D scene: the main thread stops reading the tree and starts the scene (what the tree
+        /// did not reach is the scene read's to walk). Without it a slow state (a debug build, a cold start, 25 to 150 ms frames, 5% of each
+        /// frame for the walk) spends the whole <see cref="SnapshotDeadlineMs"/> on a few dozen nodes and the scene gets nothing: AU-377 and
+        /// AU-379..381 showed 46..134 nodes and 0 or 1 scene objects. A tree that is done sooner is not affected.
+        /// </summary>
+        public const long TreeWithSceneDeadlineMs = 150;
+        /// <summary>The tree gets at least this long from its first read, unless the request waited so long that <see cref="SnapshotDeadlineMs"/> comes first (see <see cref="TreeEndWithSceneMs"/>).</summary>
+        public const long TreeMinWithSceneMs = 100;
+
+        /// <summary>
+        /// From the request: when the tree stops if the scene is read too, given how long the request waited before the walk's first read (a slow
+        /// frame queues it up to <see cref="MaxQueueDelayMs"/>). <see cref="TreeWithSceneDeadlineMs"/>, but never less than
+        /// <see cref="TreeMinWithSceneMs"/> after the first read and never more than <see cref="SnapshotDeadlineMs"/>.
+        /// </summary>
+        public static long TreeEndWithSceneMs(double waitedMs) =>
+            Math.Min(SnapshotDeadlineMs, Math.Max(TreeWithSceneDeadlineMs, (long)Math.Ceiling(Math.Max(0, waitedMs)) + TreeMinWithSceneMs));
+        /// <summary>
+        /// From the request, when the capture also reads the 3D scene: the main thread stops reading it. The scene starts when the tree is
+        /// done or at <see cref="TreeWithSceneDeadlineMs"/>, and has until this deadline.
         /// </summary>
         public const long SceneReadDeadlineMs = 290;
         /// <summary>From the request: the worker stops converting the scene, which leaves the rest of the write window to the tree.</summary>
