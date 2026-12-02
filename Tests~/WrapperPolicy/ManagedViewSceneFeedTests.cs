@@ -71,13 +71,31 @@ namespace Bugsee.WrapperPolicy.Tests
             public List<Node> Roots;
             public int Next;
             public int Count;
+            public int Slice; // the slice Count was read in
         }
 
+        // How often the model asked a node for its child count in the last TreeWalk (the real walk's Transform.childCount calls).
+        static int _childCountReads;
+
         // ---- the tree walk with the feed: `budget` nodes may be taken (the scene nodes and the root cost one each, like the real walk's) ----
-        static ManagedViewSceneFeed<int, Node> TreeWalk(IList<Scene> scenes, int budget, int maxDepth = 24, Action<Node> beforeVisit = null)
+        // `sliceNodes`: a slice ends after that many nodes (the real walk's clock); `betweenSlices` runs where the game's frames run, with the
+        // number of the slice that follows. Like the real walk, a frame asks its transform for the child count once per slice it is looked at in,
+        // not once per child: inside a slice nothing but the walk runs.
+        static ManagedViewSceneFeed<int, Node, Node> TreeWalk(
+            IList<Scene> scenes, int budget, int maxDepth = 24, Action<Node> beforeVisit = null, int sliceNodes = int.MaxValue, Action<int> betweenSlices = null)
         {
-            var feed = new ManagedViewSceneFeed<int, Node>();
+            var feed = new ManagedViewSceneFeed<int, Node, Node>();
             var taken = 0;
+            var slice = 1;
+            var nodesInSlice = 0;
+            _childCountReads = 0;
+            void NodeDone()
+            {
+                if (++nodesInSlice < sliceNodes) return;
+                nodesInSlice = 0;
+                slice++;
+                betweenSlices?.Invoke(slice);
+            }
             var seen = new HashSet<Node>();
             var stack = new List<Frame>();
             var sceneIndex = 0;
@@ -113,8 +131,9 @@ namespace Bugsee.WrapperPolicy.Tests
                 }
 
                 taken++;
-                feed.Visited(go.Renderer >= 0, go.Renderer, 0, 0);
-                if (go.Children.Count > 0) stack.Add(new Frame { Transform = go, Next = 0, Count = go.Children.Count });
+                feed.Visited(go.Renderer >= 0, go.Renderer, go, 0);
+                _childCountReads++;
+                if (go.Children.Count > 0) stack.Add(new Frame { Transform = go, Next = 0, Count = go.Children.Count, Slice = slice });
                 _ = parentDepthBase;
             }
 
@@ -139,27 +158,36 @@ namespace Bugsee.WrapperPolicy.Tests
                     stack[stack.Count - 1] = f;
                     beforeVisit?.Invoke(root);
                     Visit(root, 3, 0);
+                    NodeDone();
                     continue;
                 }
 
-                if (f.Transform == null || f.Transform.Destroyed) { feed.MarkBroken(); stack.RemoveAt(stack.Count - 1); continue; }
-                var count = f.Transform.Children.Count;
-                if (count < f.Count) feed.MarkBroken();
-                f.Count = count;
-                stack[stack.Count - 1] = f;
-                if (f.Next >= count) { stack.RemoveAt(stack.Count - 1); continue; }
+                if (f.Slice != slice)
+                {
+                    // the first look at this transform in this slice
+                    if (f.Transform == null || f.Transform.Destroyed) { feed.MarkBroken(); stack.RemoveAt(stack.Count - 1); continue; }
+                    _childCountReads++;
+                    var count = f.Transform.Children.Count;
+                    if (count < f.Count) feed.MarkBroken();
+                    f.Count = count;
+                    f.Slice = slice;
+                    stack[stack.Count - 1] = f;
+                }
+
+                if (f.Next >= f.Count) { stack.RemoveAt(stack.Count - 1); continue; }
                 if (Exhausted()) { Cut(null); stack.RemoveAt(stack.Count - 1); continue; }
-                var child = f.Transform.Children[f.Next++];
+                var child = f.Transform.Children[f.Next++]; // (out of range would throw: the count must hold for the slice)
                 stack[stack.Count - 1] = f;
                 beforeVisit?.Invoke(child);
                 Visit(child, depthOfFrame + 1, 0);
+                NodeDone();
             }
 
             return feed;
         }
 
         // ---- the scene read with the feed ----
-        static List<int> FedWalk(IList<Scene> scenes, ManagedViewSceneFeed<int, Node> feed)
+        static List<int> FedWalk(IList<Scene> scenes, ManagedViewSceneFeed<int, Node, Node> feed)
         {
             var result = new List<int>();
             if (feed.Broken) return FullWalk(scenes);
@@ -278,7 +306,7 @@ namespace Bugsee.WrapperPolicy.Tests
         [Test]
         public void A_node_the_budget_refused_is_read_before_the_open_frames()
         {
-            var feed = new ManagedViewSceneFeed<int, string>();
+            var feed = new ManagedViewSceneFeed<int, string, string>();
             Assert.That(feed.BeginCut(1), Is.True);
             feed.AddRemaining("refused", -1);
             feed.AddRemaining("parent", 3);
@@ -293,7 +321,7 @@ namespace Bugsee.WrapperPolicy.Tests
         [Test]
         public void A_second_cut_is_ignored()
         {
-            var feed = new ManagedViewSceneFeed<int, string>();
+            var feed = new ManagedViewSceneFeed<int, string, string>();
             Assert.That(feed.BeginCut(2), Is.True);
             feed.AddRemaining("a", -1);
             Assert.That(feed.BeginCut(0), Is.False);
@@ -304,7 +332,7 @@ namespace Bugsee.WrapperPolicy.Tests
         [Test]
         public void A_broken_tree_cannot_be_cut_and_the_scene_read_walks_everything()
         {
-            var feed = new ManagedViewSceneFeed<int, string>();
+            var feed = new ManagedViewSceneFeed<int, string, string>();
             feed.MarkBroken();
             Assert.That(feed.BeginCut(0), Is.False);
             Assert.That(feed.Cut, Is.False);
@@ -329,12 +357,14 @@ namespace Bugsee.WrapperPolicy.Tests
         [Test]
         public void A_parent_destroyed_between_slices_breaks_the_feed()
         {
+            // (the world changes between two slices, never inside one: every node is its own slice here, and B goes after D was read)
             var scenes = new List<Scene> { Sample() };
-            Node doomed = null;
-            var feed = TreeWalk(scenes, 1000, 24, node =>
+            var doomed = scenes[0].Roots[0].Children[0];
+            Assert.That(doomed.Name, Is.EqualTo("B"));
+            string last = null;
+            var feed = TreeWalk(scenes, 1000, 24, node => last = node.Name, sliceNodes: 1, betweenSlices: _ =>
             {
-                if (node.Name == "B") doomed = node;
-                if (node.Name == "D") doomed.Destroyed = true; // B is destroyed after the walk entered it, before its next child
+                if (last == "D") doomed.Destroyed = true; // B is destroyed after the walk entered it, before its next child
             });
             Assert.That(feed.Broken, Is.True);
         }
@@ -363,25 +393,146 @@ namespace Bugsee.WrapperPolicy.Tests
             var box = new Node { Name = "box" }; s.Roots.Add(box);
             for (var i = 0; i < 10; i++) box.Add("E" + i, renderer: i);
             var scenes = new List<Scene> { s };
-            var feed = TreeWalk(scenes, 1000, 24, node =>
+            string last = null;
+            var removed = false;
+            var feed = TreeWalk(scenes, 1000, 24, node => last = node.Name, sliceNodes: 1, betweenSlices: _ =>
             {
-                if (node.Name == "E5") box.Children.RemoveAt(2);
+                if (last == "E4" && !removed) { box.Children.RemoveAt(2); removed = true; }
             });
+            Assert.That(removed, Is.True);
             Assert.That(feed.Broken, Is.True);
             // and the walk the scene read falls back to sees every object that is left
             Assert.That(FullWalk(scenes), Has.Count.EqualTo(9));
         }
 
+        // ---- slices: the child count is read once per slice, and a tree that changes between two slices is handled as before ----
+        // These exercise the model above (TreeWalk), which is written like ManagedViewWalker's StepFrame/Visit: they show that the rule the
+        // walker follows (one count per transform per slice, the world changes only between slices) keeps the feed exact. That the walker
+        // itself follows the rule is pinned by the source checks in ManagedViewWalkCostTests (Unity code does not run in this project).
+
+        static Scene Wide(int groups, int perGroup)
+        {
+            var s = new Scene();
+            var id = 0;
+            for (var g = 0; g < groups; g++)
+            {
+                var root = new Node { Name = "G" + g, Renderer = id++ };
+                s.Roots.Add(root);
+                for (var c = 0; c < perGroup; c++)
+                {
+                    var child = root.Add("c" + c, renderer: id++);
+                    if (c % 3 == 0) child.Add("leaf", renderer: id++).Add("deep", renderer: id++);
+                }
+            }
+
+            return s;
+        }
+
+        [Test]
+        public void On_a_still_world_every_slice_length_feeds_what_one_slice_feeds_for_every_budget()
+        {
+            var scenes = new[] { Sample(), Wide(3, 7) };
+            var total = CountNodes(scenes) + scenes.Length + 1;
+            for (var budget = 0; budget <= total; budget++)
+            {
+                var whole = TreeWalk(scenes, budget);
+                var expected = FedWalk(scenes, whole);
+                for (var sliceNodes = 1; sliceNodes <= 9; sliceNodes++)
+                {
+                    var sliced = TreeWalk(scenes, budget, sliceNodes: sliceNodes);
+                    Assert.That(sliced.Broken, Is.EqualTo(whole.Broken), "budget " + budget + " slice " + sliceNodes);
+                    Assert.That(sliced.Cut, Is.EqualTo(whole.Cut));
+                    Assert.That(sliced.Renderers.Select(e => e.Renderer), Is.EqualTo(whole.Renderers.Select(e => e.Renderer)));
+                    Assert.That(FedWalk(scenes, sliced), Is.EqualTo(expected));
+                }
+            }
+        }
+
+        [Test]
+        public void The_child_count_is_asked_once_per_node_and_once_more_for_each_later_slice_a_transform_is_looked_at_in()
+        {
+            var scenes = new[] { Wide(2, 30) };
+            var nodes = CountNodes(scenes);
+            TreeWalk(scenes, int.MaxValue);
+            Assert.That(_childCountReads, Is.EqualTo(nodes), "one slice: the count each node reads of itself, and no second read per child");
+            TreeWalk(scenes, int.MaxValue, sliceNodes: 10);
+            // about a tenth of the nodes start a slice, and each start re-reads the open transforms (at most the depth of the tree, 4 here)
+            Assert.That(_childCountReads, Is.GreaterThan(nodes));
+            Assert.That(_childCountReads, Is.LessThanOrEqualTo(nodes + (nodes / 10 + 1) * 4));
+        }
+
+        [Test]
+        public void A_child_that_goes_away_between_two_slices_breaks_the_feed_and_no_child_is_read_past_the_end()
+        {
+            for (var sliceNodes = 1; sliceNodes <= 8; sliceNodes++)
+                for (var at = 2; at <= 8; at++)
+                {
+                    var scenes = new[] { Wide(2, 9) };
+                    var first = scenes[0].Roots[0];
+                    var removed = false;
+                    ManagedViewSceneFeed<int, Node, Node> feed = null;
+                    Assert.DoesNotThrow(() => feed = TreeWalk(scenes, int.MaxValue, sliceNodes: sliceNodes, betweenSlices: slice =>
+                    {
+                        if (slice != at || removed || first.Children.Count == 0) return;
+                        first.Children.RemoveAt(0); // an earlier sibling is destroyed: the indexes the walk holds have shifted
+                        removed = true;
+                    }), "slice " + sliceNodes + " at " + at);
+                    if (!removed) continue;
+                    // The walk had not reached the group (the feed is exact: the scene read finds what the tree fed), was inside it (broken:
+                    // the scene is walked in full) or was past it (the tree fed the child that is gone now; the real scene read drops a
+                    // destroyed renderer when it reads the entry).
+                    var left = FullWalk(scenes);
+                    var fed = FedWalk(scenes, feed);
+                    Assert.That(left.Except(fed), Is.Empty, "nothing that is still there is missing from what the scene read gets (slice " + sliceNodes + " at " + at + ")");
+                    Assert.That(fed.Except(left).Count(), Is.LessThanOrEqualTo(3), "at most the removed child's own renderers are extra");
+                    if (feed.Broken) Assert.That(fed, Is.EqualTo(left), "a broken feed is not used: the scene is walked in full");
+                }
+
+            // the case itself, pinned: the walk is in the middle of the first group when its first child goes away
+            var pinned = new[] { Wide(1, 9) };
+            var broken = TreeWalk(pinned, int.MaxValue, sliceNodes: 4, betweenSlices: slice => { if (slice == 2) pinned[0].Roots[0].Children.RemoveAt(0); });
+            Assert.That(broken.Broken, Is.True, "the count dropped under an open transform: the feed no longer is the scene read's order");
+        }
+
+        [Test]
+        public void A_child_added_between_two_slices_is_walked_from_the_next_slice_on_and_the_feed_stays_exact()
+        {
+            var scenes = new[] { Wide(1, 6) };
+            var root = scenes[0].Roots[0];
+            var feed = TreeWalk(scenes, int.MaxValue, sliceNodes: 3, betweenSlices: slice => { if (slice == 2) root.Add("late", renderer: 900); });
+            Assert.That(feed.Broken, Is.False, "children are appended: the indexes the walk holds are still right");
+            Assert.That(feed.Renderers.Select(e => e.Renderer), Does.Contain(900));
+            Assert.That(feed.Renderers.Select(e => e.Renderer), Is.EqualTo(FullWalk(scenes)));
+        }
+
         [Test]
         public void Objects_without_renderers_and_inactive_objects_add_no_entry()
         {
-            var feed = new ManagedViewSceneFeed<string, string>();
-            feed.Visited(false, null, 1, 0);
-            feed.Visited(true, "r", 2, 5);
+            var feed = new ManagedViewSceneFeed<string, string, string>();
+            feed.Visited(false, null, "plain", 1);
+            feed.Visited(true, "r", "owner", 2);
             Assert.That(feed.Units, Is.EqualTo(2));
             Assert.That(feed.Renderers, Has.Count.EqualTo(1));
             Assert.That(feed.Renderers[0].Id, Is.EqualTo(2));
-            Assert.That(feed.Renderers[0].Layer, Is.EqualTo(5));
+            Assert.That(feed.Renderers[0].Renderer, Is.EqualTo("r"));
+            Assert.That(feed.Renderers[0].Owner, Is.EqualTo("owner"), "the scene read asks the object for its layer");
+            feed.AddRemaining("node", 2);
+            feed.Release();
+            Assert.That(feed.Renderers, Is.Empty, "the walk is over: nothing it listed is held");
+            Assert.That(feed.RemainingCount, Is.EqualTo(0));
+            Assert.That(feed.Units, Is.EqualTo(2), "the counts stay");
+        }
+
+        [Test]
+        public void The_renderer_list_starts_at_the_size_asked_for_and_still_grows()
+        {
+            var feed = new ManagedViewSceneFeed<int, int, int>(ManagedViewSnapshotSizing.FeedCapacity(1500, 1500));
+            Assert.That(feed.Renderers.Capacity, Is.EqualTo(1500));
+            Assert.That(new ManagedViewSceneFeed<int, int, int>().Renderers.Capacity, Is.EqualTo(256), "what it always started with");
+            var small = new ManagedViewSceneFeed<int, int, int>(4);
+            for (var i = 0; i < 100; i++) small.Visited(true, i, i, i);
+            Assert.That(small.Renderers, Has.Count.EqualTo(100));
+            Assert.That(small.Renderers[99].Owner, Is.EqualTo(99));
         }
 
         [Test]

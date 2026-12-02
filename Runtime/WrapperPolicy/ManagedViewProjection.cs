@@ -55,5 +55,48 @@ namespace Bugsee.WrapperPolicy
             screenY = _pixelY + Half * (ny + 1f) * _pixelHeight;
             return true;
         }
+
+        /// <summary>
+        /// The screen box of the eight corners of a world-space box (centre plus or minus the extents): the smallest and largest
+        /// <see cref="TryProject"/> result of the corners, corner for corner the same arithmetic, without a corner array or a call per
+        /// corner. False when any corner is not in front of the camera or does not project to a number (the node gets no geometry).
+        /// </summary>
+        public bool TryProjectBox(
+            float centerX, float centerY, float centerZ, float extentX, float extentY, float extentZ,
+            out float minX, out float minY, out float maxX, out float maxY)
+        {
+            minX = minY = float.MaxValue;
+            maxX = maxY = float.MinValue;
+            var m = _viewProjection;
+            var vz = _viewZ;
+            float m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3], m4 = m[4], m5 = m[5], m6 = m[6], m7 = m[7];
+            float m12 = m[12], m13 = m[13], m14 = m[14], m15 = m[15];
+            float z0 = vz[0], z1 = vz[1], z2 = vz[2], z3 = vz[3];
+            for (var k = 0; k < 8; k++)
+            {
+                // (the casts round to float where the old corner array did: a runtime that computes in a wider format gives the same bits)
+                var x = (float)(centerX + ((k & 4) == 0 ? -1 : 1) * extentX);
+                var y = (float)(centerY + ((k & 2) == 0 ? -1 : 1) * extentY);
+                var z = (float)(centerZ + ((k & 1) == 0 ? -1 : 1) * extentZ);
+                var depth = -(z0 * x + z1 * y + z2 * z + z3);
+                if (!(depth > 0f)) return false;
+                var cx = m0 * x + m1 * y + m2 * z + m3;
+                var cy = m4 * x + m5 * y + m6 * z + m7;
+                var cw = m12 * x + m13 * y + m14 * z + m15;
+                if (!(cw != 0f)) return false;
+                var nx = cx / cw;
+                var ny = cy / cw;
+                if (float.IsNaN(nx) || float.IsNaN(ny)) return false;
+                var px = (float)(_pixelX + Half * (nx + 1f) * _pixelWidth);
+                var py = (float)(_pixelY + Half * (ny + 1f) * _pixelHeight);
+                if (float.IsNaN(px) || float.IsNaN(py)) return false;
+                if (px < minX) minX = px;
+                if (px > maxX) maxX = px;
+                if (py < minY) minY = py;
+                if (py > maxY) maxY = py;
+            }
+
+            return true;
+        }
     }
 }
