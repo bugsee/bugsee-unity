@@ -48,7 +48,7 @@ namespace Bugsee.Internal
 
         /// <summary>
         /// Reads <c>com.bugsee.option.unity.capture-scene-graph</c> from the options a launch or relaunch was given (absent: the default,
-        /// <c>All</c>; a relaunch that leaves it out resets it, as for every option). Call where the launch's managed hooks are installed.
+        /// <c>Scene</c>, which sends no object names; a relaunch that leaves it out resets it, as for every option). Call where the launch's managed hooks are installed.
         /// </summary>
         internal static void ApplyLaunchOptions(IDictionary<string, object> options)
         {
@@ -56,7 +56,7 @@ namespace Bugsee.Internal
             if (options != null) options.TryGetValue(Options.CaptureSceneGraph, out raw);
             var level = SceneGraphCaptureOption.Parse(raw, out var recognized);
             if (!recognized)
-                Debug.LogWarning("[Bugsee] " + Options.CaptureSceneGraph + " is \"" + InvariantText.Of(raw) + "\", not one of None, NamesOnly, All: "
+                Debug.LogWarning("[Bugsee] " + Options.CaptureSceneGraph + " is \"" + InvariantText.Of(raw) + "\", not one of " + SceneGraphCaptureOption.ValueNames + ": "
                     + "the managed view hierarchy is not sent (an option that asks for less never sends more).");
             Level = level;
         }
@@ -297,6 +297,7 @@ namespace Bugsee.Internal
         Camera _projectionCamera;                // the camera last projected with in this slice, and its matrices: most nodes in a row share one
         ManagedViewProjection _projection;
         bool _cameraAlive;                       // _camera != null, asked once per slice
+        readonly bool _withNames;                // false (the default level): no object or scene name is read from the engine at all
         bool _cut;                               // the budget stopped the tree (node count or deadline): the walk is unwinding
         bool _stepRead;                          // the tree step in hand called into Unity before it found nothing left to read
         int _slice;                              // counts Step calls: what a frame read of its transform in this slice still holds
@@ -318,8 +319,10 @@ namespace Bugsee.Internal
             _snapshot = new ManagedViewSnapshot(capacity);
             // (a small scene starts at the set's minimum, 1 KB)
             _seen = new ManagedViewIdSet(ManagedViewSnapshotSizing.PresizeSeenSet(capacity) ? capacity : 0);
-            _snapshot.EmitBounds = budget.Level == SceneGraphCapture.All;
-            if (budget.Level == SceneGraphCapture.All)
+            _withNames = SceneGraphCaptureOption.SendsNames(budget.Level);
+            _snapshot.EmitNames = _withNames;
+            _snapshot.EmitBounds = SceneGraphCaptureOption.SendsPositions(budget.Level);
+            if (_snapshot.EmitBounds)
             {
                 _snapshot.Scene = new ManagedViewSceneSnapshot();
                 _feed = new ManagedViewSceneFeed<Renderer, GameObject, Transform>(
@@ -338,7 +341,7 @@ namespace Bugsee.Internal
             _root = _snapshot.Add(ManagedViewSnapshot.NoParent, 0, null, "UnityPlayer", null);
             _snapshot.SetBounds(_root, 0, 0, _width, _height);
             // No enabled camera: the scene read ends at once (no_camera), so the tree keeps its whole window instead of giving up 100 ms to it.
-            if (budget.Level == SceneGraphCapture.All && Camera.allCamerasCount <= 0) _budget.KeepWholeTreeWindow();
+            if (SceneGraphCaptureOption.SendsPositions(budget.Level) && Camera.allCamerasCount <= 0) _budget.KeepWholeTreeWindow();
             _budget.TryTake(1);
 
             // Scenes first, then the DontDestroyOnLoad scene (SceneManager never lists it; Bugsee's own dispatcher object lives
@@ -496,7 +499,7 @@ namespace Bugsee.Internal
                 var scene = _scenes[_sceneIndex++];
                 try
                 {
-                    var node = _snapshot.Add(_root, scene.handle, "scene-" + scene.handle, "Scene", scene.name);
+                    var node = _snapshot.Add(_root, scene.handle, "scene-" + scene.handle, "Scene", _withNames ? scene.name : null);
                     if (!scene.isLoaded) { if (_feed != null) _feed.MarkBroken(); continue; } // unloaded since the walk began: an empty scene node, and the tree is flagged
                     var roots = scene.GetRootGameObjects();
                     _sceneRoots.Add(roots);
@@ -617,7 +620,9 @@ namespace Bugsee.Internal
             Renderer renderer;
             try
             {
-                var name = go.name;
+                // Object.name allocates a string per read (and is the costliest single read of a node), so it is read only when the
+                // level asks for names. Without it the node is still labelled: by its class (below) and its component list.
+                var name = _withNames ? go.name : null;
                 var className = ReadComponents(go, ref transform, out own, out renderer);
                 if (className == null) className = transform is RectTransform ? "RectTransform" : "GameObject";
                 node = _snapshot.Add(parent, id, null, className, name);
@@ -774,7 +779,7 @@ namespace Bugsee.Internal
         }
 
         // ------------------------------------------------------------------------------------------------------------------
-        // The 3D scene (SceneGraphCapture.All): the cameras, then every renderer drawn last frame and every world-space canvas, read as
+        // The 3D scene (the Scene levels of SceneGraphCapture): the cameras, then every renderer drawn last frame and every world-space canvas, read as
         // plain values (ManagedViewSceneSnapshot); the conversion to the wire's convention, the selection by view volume and the JSON are the
         // worker's. The enumeration is the sliced part: a unit is one subtree read with a single GetComponentsInChildren call, and a
         // transform with many children is split into its children, so no single call is larger than a small subtree.
@@ -1224,8 +1229,10 @@ namespace Bugsee.Internal
                 go.GetInstanceID(), SceneObjectKind.Ui, go.layer, drawnBy, Matrix16, rect.center.x, rect.center.y, 0f, rect.width, rect.height, 0f);
         }
 
-        // Fills NameBuffer with the component type names (up to the shown limit; _nameCount of them) and returns the type of the first
-        // component that says what the object is (null when none). Type names only: no component is asked for a value, so a Text, an input
+        // Fills NameBuffer with the component type names (up to the shown limit; _nameCount of them) and returns the type name of the
+        // component that says best what the object is (null when it has none): the one of the highest label rank, the first of them when
+        // several share it (ManagedViewLabel: the app's own script, then a uGUI control, then any other component, then a MeshFilter).
+        // The rank comes with the type from the per-type cache, so the choice is one integer comparison per component. Type names only: no component is asked for a value, so a Text, an input
         // field or a TextMeshPro label contributes its class and never what it shows. The one GetComponents call also finds the Transform
         // (when the caller does not have it), the first Canvas and the first Renderer, so no further native lookup is made for them (each
         // costs about as much as the list itself).
@@ -1242,7 +1249,8 @@ namespace Bugsee.Internal
             go.GetComponents(typeof(Component), components);
             var count = components.Count;
             var shown = 0;
-            string first = null;
+            string best = null;
+            var bestRank = 0;
             canvas = null;
             renderer = null;
             for (var i = 0; i < count; i++)
@@ -1253,9 +1261,11 @@ namespace Bugsee.Internal
                 if ((object)component == null) continue;
                 if ((object)component == (object)transform) continue;
                 string name;
+                int rank;
                 if (component is MeshFilter)
                 {
                     name = MeshFilterName;
+                    rank = ManagedViewLabel.Plumbing;
                 }
                 else if (component is CanvasRenderer)
                 {
@@ -1264,6 +1274,7 @@ namespace Bugsee.Internal
                 else if (component is MeshRenderer meshRenderer)
                 {
                     name = MeshRendererName;
+                    rank = ManagedViewLabel.Component;
                     if ((object)renderer == null) renderer = meshRenderer;
                 }
                 else
@@ -1290,16 +1301,17 @@ namespace Bugsee.Internal
                     }
 
                     name = info.Name;
+                    rank = info.Rank;
                 }
 
-                if (first == null) first = name;
+                if (rank > bestRank) { bestRank = rank; best = name; }
                 if (shown < ManagedViewSnapshot.MaxShownComponents) NameBuffer[shown++] = name;
             }
 
             _nameCount = shown;
             components.Clear();
             if ((object)transform == null) transform = go.transform;
-            return first;
+            return best;
         }
 
         // Once per component type (ManagedViewTypeCache): what the walk's old `is` tests answered for every component, in their order.

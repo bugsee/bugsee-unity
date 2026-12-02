@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Text.Json;
 using System.Threading;
+using Bugsee.Contracts.Options;
 using Bugsee.WrapperPolicy;
 using NUnit.Framework;
 
@@ -321,7 +322,7 @@ namespace Bugsee.WrapperPolicy.Tests
                 () => 0.8, _ => { });
             var main = Environment.CurrentManagedThreadId;
             var asked = 0.0;
-            engine.Submit(new ManagedViewRequests.Once(j => { reply = j; replyThread = Environment.CurrentManagedThreadId; done.Set(); }), asked, () => 2f);
+            engine.Submit(new ManagedViewRequests.Once(j => { reply = j; replyThread = Environment.CurrentManagedThreadId; done.Set(); }), asked, () => 2f, false, SceneGraphCapture.SceneWithNames);
             while (!done.IsSet) { engine.Pump(); Thread.Sleep(1); }
             Assert.That(done.Wait(5000), Is.True);
             Assert.That(replyThread, Is.Not.EqualTo(main), "the JSON is written and given off the calling thread");

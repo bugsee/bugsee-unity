@@ -12,7 +12,7 @@ namespace Bugsee.WrapperPolicy
     public sealed class ManagedViewSnapshot
     {
         public const int NoParent = -1;
-        /// <summary>The component list a node writes is cut to this many type names (the first one still names the node).</summary>
+        /// <summary>The component list a node writes is cut to this many type names (the node is still named by the best of all its components).</summary>
         public const int MaxShownComponents = 8;
 
         int _count;
@@ -103,15 +103,22 @@ namespace Bugsee.WrapperPolicy
         public float PixelsPerNativeUnit = 1f;
 
         /// <summary>
-        /// False under <c>SceneGraphCapture.NamesOnly</c>: the boxes are still computed (a node's name is withheld when its box overlaps a secure
+        /// False under the <c>Structure</c> levels of <c>SceneGraphCapture</c>: the boxes are still computed (a node's name and component list are withheld when its box overlaps a secure
         /// rectangle) but no node writes <c>bounds</c>.
         /// </summary>
         public bool EmitBounds = true;
 
+        /// <summary>
+        /// Set by the walk: false unless its level is one of the <c>WithNames</c> ones. It then reads no object or scene name (every node's
+        /// name is null), and the writer writes none even if a node holds one. A snapshot built by hand (a test) starts with true; the engine
+        /// also asks the level of the capture, so a name is written only when both say so.
+        /// </summary>
+        public bool EmitNames = true;
+
         /// <summary>Set by the walk when the whole tree was read (the scene may still be read after it): a capture cut off later does not mark the tree truncated.</summary>
         public bool TreeComplete;
 
-        /// <summary>The 3D scene read after the tree (<c>SceneGraphCapture.All</c> only); null when none is captured.</summary>
+        /// <summary>The 3D scene read after the tree (the <c>Scene</c> levels of <c>SceneGraphCapture</c> only); null when none is captured.</summary>
         public ManagedViewSceneSnapshot Scene;
 
         /// <summary>

@@ -314,6 +314,33 @@ namespace Bugsee.WrapperPolicy.Tests
             return n;
         }
 
+        // Object and scene names are an opt-in (the WithNames levels of SceneGraphCapture): at every other level the walk must not read one
+        // at all, which is both the privacy rule (nothing that is not sent is collected) and the cost rule (Object.name allocates a string).
+        [Test]
+        public void TheWalkReadsANameOnlyWhenTheLevelSendsNames()
+        {
+            var source = Walker();
+            Assert.That(source, Does.Contain("_withNames = SceneGraphCaptureOption.SendsNames(budget.Level);"));
+            Assert.That(source, Does.Contain("_snapshot.EmitNames = _withNames;"));
+            var visit = Method(source, "bool Visit(GameObject go, Transform transform, int depth, CanvasContext canvas, int parent)");
+            Assert.That(visit, Does.Contain("var name = _withNames ? go.name : null;"));
+            var scenes = Method(source, "bool StartNextScene()");
+            Assert.That(scenes, Does.Contain("_withNames ? scene.name : null"));
+            // Nowhere else in the file: every `.name` read of a Unity object is one of the two guarded ones.
+            var code = System.Text.RegularExpressions.Regex.Replace(source, @"//[^\n]*", string.Empty);
+            Assert.That(System.Text.RegularExpressions.Regex.Matches(code, @"\.name\b").Count, Is.EqualTo(2));
+            Assert.That(Count(System.Text.RegularExpressions.Regex.Replace(visit, @"//[^\n]*", string.Empty), ".name"), Is.EqualTo(1));
+            Assert.That(Count(scenes, ".name"), Is.EqualTo(1));
+            // Nor by another door: a scene's path ends in its name, and an object's ToString (also the one a string concatenation calls) gives its name.
+            Assert.That(System.Text.RegularExpressions.Regex.IsMatch(code, @"\.path\b"), Is.False, "Scene.path holds the scene's name");
+            Assert.That(System.Text.RegularExpressions.Regex.IsMatch(code, @"\b(go|scene|transform|childTransform|root|component|renderer|own)\.ToString\("), Is.False, "ToString of a Unity object is its name");
+            Assert.That(System.Text.RegularExpressions.Regex.IsMatch(code, @"""\s*\+\s*(go|scene|transform|childTransform|root|component|renderer|own)\s*[;,)+]"), Is.False, "a Unity object in a string concatenation is its name");
+            Assert.That(System.Text.RegularExpressions.Regex.IsMatch(code, @"\b(go|scene|transform|childTransform|root|component|renderer|own)\s*\+\s*"""), Is.False, "a Unity object in a string concatenation is its name");
+            Assert.That(code, Does.Not.Contain("$\""), "no interpolated string in the walker: one that holds a Unity object writes its name");
+            Assert.That(code, Does.Not.Contain("string.Format("));
+            Assert.That(code, Does.Not.Contain("string.Concat("));
+        }
+
         [Test]
         public void TheTreeWalkReadsAChildCountOncePerSliceAndOncePerNode_NotOncePerChild()
         {
