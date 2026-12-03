@@ -31,7 +31,9 @@ namespace Bugsee.Internal
         /// <summary>
         /// True: after each reply the worker writes the same snapshot once more with the reference writer (the tree of node objects, a string
         /// per literal and number, as the reply was first written) and compares the two texts (the sample's proof on a device that the
-        /// reply is character for character what it was). Doubles a capture's worker cost: for measurement runs only.
+        /// reply is character for character what it was). Doubles a capture's worker cost: for measurement runs only. A reply that was
+        /// cut by a deadline, or written after the write deadline had passed, or null, is not compared (the reference writer is not timed), so a
+        /// count of zero mismatches says nothing about those.
         /// </summary>
         public static volatile bool CheckWriter;
 

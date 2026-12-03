@@ -161,6 +161,8 @@ namespace Bugsee.Sample
             yield return MicroCost();
             ManagedViewDiagnostics.LogEveryCapture = true;
             ManagedViewDiagnostics.CheckWriter = checkWriter;
+            var checksBefore = ManagedViewDiagnostics.WriterChecks; // (the counters are the process's: this run reports its own)
+            var mismatchesBefore = ManagedViewDiagnostics.WriterMismatches;
             ManagedViewDiagnostics.SliceMsOverride = unsliced ? 1000 : 0;
             try
             {
@@ -237,7 +239,7 @@ namespace Bugsee.Sample
                                     + " fresh=" + fresh + " keptBeforeKB=" + F(keptBefore / 1024.0) + " keptAfterKB=" + F(ManagedViewDiagnostics.KeptBufferBytes / 1024.0)
                                     + " bufferReused=" + st.BufferReused + " bufferEstimate=" + st.BufferEstimate + " bufferCapacity=" + st.BufferCapacity
                                     + " handOffMs=" + F(st.HandOffMs) + " replyCallMs=" + F(st.ReplyCallMs)
-                                    + (checkWriter ? " writerChecks=" + ManagedViewDiagnostics.WriterChecks + " writerMismatches=" + ManagedViewDiagnostics.WriterMismatches : "")
+                                    + (checkWriter ? " writerChecks=" + (ManagedViewDiagnostics.WriterChecks - checksBefore) + " writerMismatches=" + (ManagedViewDiagnostics.WriterMismatches - mismatchesBefore) : "")
                                     + " scene=" + st.Scene + " sceneObjects=" + st.SceneObjects + " sceneCameras=" + st.SceneCameras + " sceneChars=" + st.SceneChars
                                     + " sceneUnits=" + st.SceneUnits + " sceneRenderers=" + st.SceneRenderers + " sceneMainMs=" + F(st.SceneMainMs) + " sceneWorkerMs=" + F(st.SceneWorkerMs) + " sceneTruncated=" + st.SceneTruncated
                                     + " usPerNode=" + (st.Nodes > 0 ? (st.MainMs * 1000.0 / st.Nodes).ToString("F2", CultureInfo.InvariantCulture) : "n/a")
@@ -270,7 +272,8 @@ namespace Bugsee.Sample
                 GcRestore(gcModeAtStart); // (a capture that never replied, or a scenario stopped mid-capture, left the collector off)
                 RestoreCamera();
                 if (checkWriter)
-                    Debug.Log("[VHSCALE] writer check: compared=" + ManagedViewDiagnostics.WriterChecks + " mismatched=" + ManagedViewDiagnostics.WriterMismatches
+                    Debug.Log("[VHSCALE] writer check: compared=" + (ManagedViewDiagnostics.WriterChecks - checksBefore) + " mismatched=" + (ManagedViewDiagnostics.WriterMismatches - mismatchesBefore)
+                        + (ManagedViewDiagnostics.WriterChecks == checksBefore ? " (nothing compared: inconclusive)" : "")
                         + (ManagedViewDiagnostics.WriterMismatch == null ? "" : " first: " + ManagedViewDiagnostics.WriterMismatch));
                 Debug.Log("[VHSCALE] done");
             }
@@ -478,7 +481,7 @@ namespace Bugsee.Sample
                     if (text.Length != chars.Length) Debug.Log("[VHSCALE] prefix close: wrong length");
                 }
 
-                lines.Add(nodes + " nodes " + (chars.Length * 2 / 1024) + " KB text: " + F(best) + ".." + F(worst) + " ms, heap +" + heap / 1024 + " KB");
+                lines.Add(nodes + " nodes " + (chars.Length * 2 / 1024) + " KB text: " + F(best) + ".." + F(worst) + " ms, last pass heap delta, collector on, so a collection in it hides the growth: " + heap / 1024 + " KB");
             }
 
             Debug.Log("[VHSCALE] prefix close " + string.Join("; ", lines));

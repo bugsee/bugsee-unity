@@ -8,10 +8,11 @@ namespace Bugsee.WrapperPolicy
     ///
     /// Keeping them trades memory that stays allocated for memory that is not allocated again, so it is bounded three ways:
     /// an array bigger than the limits below is not kept (a capture of a big scene allocates its arrays and lets them go, as before);
-    /// what is kept is dropped when no capture used it for <see cref="IdleDropMs"/> (captures come with reports, seldom and in
-    /// bursts: between bursts nothing is held); and the owner drops everything on <c>Application.lowMemory</c> (<see cref="Drop"/>),
+    /// what is kept is dropped when no capture used it for <see cref="IdleDropMs"/>, checked by a timer that starts another one when it finds
+    /// the arrays used since it began, so up to twice that (captures come with reports, seldom and in bursts: between bursts nothing is held); and the owner drops everything on <c>Application.lowMemory</c> (<see cref="Drop"/>),
     /// after which the arrays a running capture still holds are not kept when they come back.
-    /// At the limits the arrays are about 1.1 MB together (<see cref="KeptBytes"/> says what is held now).
+    /// At the limits the arrays are about 1.1 MB together (<see cref="KeptBytes"/> says what is held now; the scene's camera rows, about
+    /// 0.2 KB each, and the snapshot's secure rectangles, 16 bytes each, are not counted: a scene has a handful of cameras).
     /// Thread-safe: the main thread takes the snapshot and the scene, the worker takes the rest and gives everything back.
     /// </summary>
     public sealed class ManagedViewBuffers
