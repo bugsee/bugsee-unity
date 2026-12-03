@@ -1,6 +1,5 @@
 using System;
 using System.Globalization;
-using System.Text;
 
 namespace Bugsee.WrapperPolicy
 {
@@ -23,26 +22,37 @@ namespace Bugsee.WrapperPolicy
 
         /// <summary>Appends <c>"scene":{...}</c> (with its leading comma) to <paramref name="sb"/>.</summary>
         /// <param name="expired">Asked every 64 objects; once true the remaining objects are left out.</param>
+        /// <param name="formatted">
+        /// The reference way of writing the values: every number through <see cref="Num"/> and every id through
+        /// <see cref="JsonWire.String"/>, a string each, as the scene was first written. The default appends the same characters one by
+        /// one (<see cref="AppendNum"/>): a scene of 5000 objects is about 60,000 numbers, and their strings were most of what the scene
+        /// block allocated and most of the time it took to write on a slow phone.
+        /// </param>
         /// <returns>False when the scene's own header and cameras do not fit <paramref name="maxChars"/>: nothing is written then.</returns>
         public static bool Write(
-            StringBuilder sb, ManagedViewSceneDocument doc, int maxObjects, int maxChars, Func<bool> expired,
-            out int sent, out bool truncated)
+            JsonCharBuffer sb, ManagedViewSceneDocument doc, int maxObjects, int maxChars, Func<bool> expired,
+            out int sent, out bool truncated, bool formatted = false)
         {
             sent = 0;
             truncated = false;
             var start = sb.Length;
-            sb.Append(",\"scene\":{\"version\":").Append(Version.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"scene\":{\"version\":");
+            Int(sb, Version, formatted);
             sb.Append(",\"selection\":\"").Append(SelectionVisible).Append('"');
-            if (doc.Frame >= 0) sb.Append(",\"frame\":").Append(doc.Frame.ToString(CultureInfo.InvariantCulture));
+            if (doc.Frame >= 0) { sb.Append(",\"frame\":"); Int(sb, doc.Frame, formatted); }
             if (doc.TimeScale >= 0f && !float.IsInfinity(doc.TimeScale) && !float.IsNaN(doc.TimeScale))
-                sb.Append(",\"time_scale\":").Append(Num(doc.TimeScale, 4, false));
-            WriteLayerNames(sb, doc.LayerNames);
+            {
+                sb.Append(",\"time_scale\":");
+                Number(sb, doc.TimeScale, 4, false, formatted);
+            }
+
+            WriteLayerNames(sb, doc.LayerNames, formatted);
 
             sb.Append(",\"cameras\":[");
             for (var i = 0; i < doc.Cameras.Count; i++)
             {
                 if (i > 0) sb.Append(',');
-                WriteCamera(sb, doc.Cameras[i]);
+                WriteCamera(sb, doc.Cameras[i], formatted);
             }
 
             sb.Append("],\"objects\":[");
@@ -63,18 +73,19 @@ namespace Bugsee.WrapperPolicy
                 if (sb.Length > budgetEnd - ReserveChars) { cutBySize = true; break; }
                 var rowStart = sb.Length;
                 if (sent > 0) sb.Append(',');
-                WriteObject(sb, doc.Objects[i]);
+                WriteObject(sb, doc.Objects[i], formatted);
                 // The row as written, not as estimated: it must leave room for the closing counts.
                 if (sb.Length - start > maxChars - FooterChars) { sb.Length = rowStart; cutBySize = true; break; }
                 sent++;
             }
 
             sb.Append(']');
-            if (doc.Seen >= 0) sb.Append(",\"objects_seen\":").Append(doc.Seen.ToString(CultureInfo.InvariantCulture));
+            if (doc.Seen >= 0) { sb.Append(",\"objects_seen\":"); Int(sb, doc.Seen, formatted); }
             var qualified = doc.Qualified;
             if (qualified >= 0 && qualified < sent) qualified = sent; // never fewer than were written
-            if (qualified >= 0) sb.Append(",\"objects_qualified\":").Append(qualified.ToString(CultureInfo.InvariantCulture));
-            sb.Append(",\"objects_sent\":").Append(sent.ToString(CultureInfo.InvariantCulture));
+            if (qualified >= 0) { sb.Append(",\"objects_qualified\":"); Int(sb, qualified, formatted); }
+            sb.Append(",\"objects_sent\":");
+            Int(sb, sent, formatted);
             // Incomplete (the read stopped before it had looked at everything): fewer objects than there are, count unknown.
             truncated = (qualified >= 0 && sent < qualified) || (doc.Incomplete && sent > 0) || (qualified < 0 && cutBySize);
             if (truncated) sb.Append(",\"truncated\":true");
@@ -82,12 +93,12 @@ namespace Bugsee.WrapperPolicy
             string skipped = doc.Skipped;
             if (skipped == null && sent == 0 && (truncated || doc.Incomplete))
                 skipped = cutBySize ? ManagedViewSceneSnapshot.SkippedSizeBudget : ManagedViewSceneSnapshot.SkippedTimeBudget;
-            if (skipped != null && sent == 0) sb.Append(",\"skipped\":").Append(JsonWire.String(skipped));
+            if (skipped != null && sent == 0) { sb.Append(",\"skipped\":"); Text(sb, skipped, formatted); }
             sb.Append('}');
             return true;
         }
 
-        static void WriteLayerNames(StringBuilder sb, string[] names)
+        static void WriteLayerNames(JsonCharBuffer sb, string[] names, bool formatted)
         {
             if (names == null) return;
             var any = false;
@@ -96,24 +107,52 @@ namespace Bugsee.WrapperPolicy
                 if (string.IsNullOrEmpty(names[i])) continue;
                 sb.Append(any ? "," : ",\"layer_names\":{");
                 any = true;
-                sb.Append('"').Append(i.ToString(CultureInfo.InvariantCulture)).Append("\":").Append(JsonWire.String(names[i]));
+                sb.Append('"');
+                Int(sb, i, formatted);
+                sb.Append("\":");
+                Text(sb, names[i], formatted);
             }
 
             if (any) sb.Append('}');
         }
 
-        static void WriteCamera(StringBuilder sb, SceneCameraDoc c)
+        static void WriteCamera(JsonCharBuffer sb, SceneCameraDoc c, bool formatted)
         {
-            sb.Append("{\"id\":").Append(JsonWire.String(c.Id.ToString(CultureInfo.InvariantCulture)));
-            sb.Append(",\"position\":[").Append(Num(c.PX, 3)).Append(',').Append(Num(c.PY, 3)).Append(',').Append(Num(c.PZ, 3)).Append(']');
-            if (!ManagedViewSceneBuilder.IsIdentity(c.QX, c.QY, c.QZ, c.QW)) Quaternion(sb, c.QX, c.QY, c.QZ, c.QW);
-            if (c.Orthographic) sb.Append(",\"projection\":\"orthographic\",\"ortho_height\":").Append(Num(c.OrthoHeight, 3));
-            else sb.Append(",\"projection\":\"perspective\",\"fov_y\":").Append(Num(c.FovY, 3));
-            sb.Append(",\"aspect\":").Append(Num(c.Aspect, 4, false));
-            sb.Append(",\"near\":").Append(Num(c.Near, 3)).Append(",\"far\":").Append(Num(c.Far, 3));
+            sb.Append("{\"id\":");
+            Id(sb, c.Id, formatted);
+            sb.Append(",\"position\":[");
+            Number(sb, c.PX, 3, true, formatted); sb.Append(',');
+            Number(sb, c.PY, 3, true, formatted); sb.Append(',');
+            Number(sb, c.PZ, 3, true, formatted); sb.Append(']');
+            if (!ManagedViewSceneBuilder.IsIdentity(c.QX, c.QY, c.QZ, c.QW)) Quaternion(sb, c.QX, c.QY, c.QZ, c.QW, formatted);
+            if (c.Orthographic)
+            {
+                sb.Append(",\"projection\":\"orthographic\",\"ortho_height\":");
+                Number(sb, c.OrthoHeight, 3, true, formatted);
+            }
+            else
+            {
+                sb.Append(",\"projection\":\"perspective\",\"fov_y\":");
+                Number(sb, c.FovY, 3, true, formatted);
+            }
+
+            sb.Append(",\"aspect\":");
+            Number(sb, c.Aspect, 4, false, formatted);
+            sb.Append(",\"near\":");
+            Number(sb, c.Near, 3, true, formatted);
+            sb.Append(",\"far\":");
+            Number(sb, c.Far, 3, true, formatted);
             if (!(c.VX == 0 && c.VY == 0 && c.VW == 1 && c.VH == 1))
-                sb.Append(",\"viewport\":[").Append(Num(c.VX, 4, false)).Append(',').Append(Num(c.VY, 4, false)).Append(',').Append(Num(c.VW, 4, false)).Append(',').Append(Num(c.VH, 4, false)).Append(']');
-            sb.Append(",\"order\":").Append(c.Order.ToString(CultureInfo.InvariantCulture));
+            {
+                sb.Append(",\"viewport\":[");
+                Number(sb, c.VX, 4, false, formatted); sb.Append(',');
+                Number(sb, c.VY, 4, false, formatted); sb.Append(',');
+                Number(sb, c.VW, 4, false, formatted); sb.Append(',');
+                Number(sb, c.VH, 4, false, formatted); sb.Append(']');
+            }
+
+            sb.Append(",\"order\":");
+            Int(sb, c.Order, formatted);
             if (c.Main) sb.Append(",\"main\":true");
             sb.Append(",\"target\":\"").Append(c.RendersToTexture ? "texture" : "screen").Append('"');
             if (c.ProjectionMatrix != null)
@@ -122,7 +161,7 @@ namespace Bugsee.WrapperPolicy
                 for (var i = 0; i < 16; i++)
                 {
                     if (i > 0) sb.Append(',');
-                    sb.Append(Num(c.ProjectionMatrix[i], 6, false));
+                    Number(sb, c.ProjectionMatrix[i], 6, false, formatted);
                 }
 
                 sb.Append(']');
@@ -131,21 +170,59 @@ namespace Bugsee.WrapperPolicy
             sb.Append('}');
         }
 
-        static void WriteObject(StringBuilder sb, SceneObjectDoc o)
+        static void WriteObject(JsonCharBuffer sb, SceneObjectDoc o, bool formatted)
         {
-            sb.Append("{\"id\":").Append(JsonWire.String(o.Id.ToString(CultureInfo.InvariantCulture)));
+            sb.Append("{\"id\":");
+            Id(sb, o.Id, formatted);
             if (o.Kind != SceneObjectKind.Other) sb.Append(",\"kind\":\"").Append(KindName(o.Kind)).Append('"');
-            sb.Append(",\"center\":[").Append(Num(o.CX, 3)).Append(',').Append(Num(o.CY, 3)).Append(',').Append(Num(o.CZ, 3)).Append(']');
-            if (!ManagedViewSceneBuilder.IsIdentity(o.QX, o.QY, o.QZ, o.QW)) Quaternion(sb, o.QX, o.QY, o.QZ, o.QW);
-            sb.Append(",\"size\":[").Append(Num(o.SX, 3)).Append(',').Append(Num(o.SY, 3)).Append(',').Append(Num(o.SZ, 3)).Append(']');
-            if (o.Camera != 0) sb.Append(",\"camera\":").Append(JsonWire.String(o.Camera.ToString(CultureInfo.InvariantCulture)));
+            sb.Append(",\"center\":[");
+            Number(sb, o.CX, 3, true, formatted); sb.Append(',');
+            Number(sb, o.CY, 3, true, formatted); sb.Append(',');
+            Number(sb, o.CZ, 3, true, formatted); sb.Append(']');
+            if (!ManagedViewSceneBuilder.IsIdentity(o.QX, o.QY, o.QZ, o.QW)) Quaternion(sb, o.QX, o.QY, o.QZ, o.QW, formatted);
+            sb.Append(",\"size\":[");
+            Number(sb, o.SX, 3, true, formatted); sb.Append(',');
+            Number(sb, o.SY, 3, true, formatted); sb.Append(',');
+            Number(sb, o.SZ, 3, true, formatted); sb.Append(']');
+            if (o.Camera != 0) { sb.Append(",\"camera\":"); Id(sb, o.Camera, formatted); }
             sb.Append(",\"visible\":true");
-            if (o.Layer > 0) sb.Append(",\"layer\":").Append(o.Layer.ToString(CultureInfo.InvariantCulture));
+            if (o.Layer > 0) { sb.Append(",\"layer\":"); Int(sb, o.Layer, formatted); }
             sb.Append('}');
         }
 
-        static void Quaternion(StringBuilder sb, double x, double y, double z, double w) =>
-            sb.Append(",\"rotation\":[").Append(Num(x, 5, false)).Append(',').Append(Num(y, 5, false)).Append(',').Append(Num(z, 5, false)).Append(',').Append(Num(w, 5, false)).Append(']');
+        static void Quaternion(JsonCharBuffer sb, double x, double y, double z, double w, bool formatted)
+        {
+            sb.Append(",\"rotation\":[");
+            Number(sb, x, 5, false, formatted); sb.Append(',');
+            Number(sb, y, 5, false, formatted); sb.Append(',');
+            Number(sb, z, 5, false, formatted); sb.Append(',');
+            Number(sb, w, 5, false, formatted); sb.Append(']');
+        }
+
+        // The four kinds of value, each in the two ways (Write's `formatted`).
+        static void Number(JsonCharBuffer sb, double v, int decimals, bool significant, bool formatted)
+        {
+            if (formatted) sb.Append(Num(v, decimals, significant));
+            else AppendNum(sb, v, decimals, significant);
+        }
+
+        static void Int(JsonCharBuffer sb, int value, bool formatted)
+        {
+            if (formatted) sb.Append(value.ToString(CultureInfo.InvariantCulture));
+            else sb.AppendWhole(value);
+        }
+
+        static void Id(JsonCharBuffer sb, int id, bool formatted)
+        {
+            if (formatted) sb.Append(JsonWire.String(id.ToString(CultureInfo.InvariantCulture)));
+            else sb.Append('"').AppendWhole(id).Append('"');
+        }
+
+        static void Text(JsonCharBuffer sb, string text, bool formatted)
+        {
+            if (formatted) sb.Append(JsonWire.String(text));
+            else sb.AppendQuoted(text);
+        }
 
         static string KindName(SceneObjectKind kind)
         {
@@ -176,6 +253,13 @@ namespace Bugsee.WrapperPolicy
         internal static string Num(double v, int decimals, bool significant = true)
         {
             if (double.IsNaN(v) || double.IsInfinity(v)) return "0";
+            var places = Places(v, decimals, significant);
+            var text = Math.Round(v, places).ToString(Formats[places], CultureInfo.InvariantCulture);
+            return text == "-0" ? "0" : text;
+        }
+
+        static int Places(double v, int decimals, bool significant)
+        {
             var places = decimals;
             var a = Math.Abs(v);
             if (significant && a > 0 && a < 1)
@@ -184,9 +268,22 @@ namespace Bugsee.WrapperPolicy
                 if (needed > places) places = needed;
             }
 
-            if (places > 9) places = 9;
-            var text = Math.Round(v, places).ToString(Formats[places], CultureInfo.InvariantCulture);
-            return text == "-0" ? "0" : text;
+            return places > 9 ? 9 : places;
+        }
+
+        /// <summary>
+        /// Appends the characters <see cref="Num"/> returns, without the string: the value is rounded the same way and written by
+        /// <see cref="JsonCharBuffer.TryAppendDecimal"/>; a value too large for that (a coordinate beyond ten million units) is
+        /// formatted as before.
+        /// </summary>
+        internal static void AppendNum(JsonCharBuffer sb, double v, int decimals, bool significant = true)
+        {
+            if (double.IsNaN(v) || double.IsInfinity(v)) { sb.Append('0'); return; }
+            var places = Places(v, decimals, significant);
+            var rounded = Math.Round(v, places);
+            if (sb.TryAppendDecimal(rounded, places)) return;
+            var text = rounded.ToString(Formats[places], CultureInfo.InvariantCulture);
+            sb.Append(text == "-0" ? "0" : text);
         }
     }
 }

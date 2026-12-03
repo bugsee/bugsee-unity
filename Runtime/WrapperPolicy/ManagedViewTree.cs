@@ -39,8 +39,8 @@ namespace Bugsee.WrapperPolicy
         /// The node ceiling: the most nodes one tree holds, the root and the scene nodes included. It is not what stops a tree on today's
         /// phones (the deadline is: in its 150 ms an iPhone XS reads about 1650 to 8000 nodes of a big scene, a HONOR WOD-LX1 about 650 to
         /// 900), it bounds what a capture can cost where time does not: a faster phone, a scene of very cheap objects, the level without
-        /// the 3D scene (250 ms). Each node is about 1 KB of managed memory while the reply is built and 100 to 115 characters of JSON
-        /// (more with names), so the ceiling keeps one tree near 8 MB of transient heap and 0.8 to 0.9 MB of reply, the size the 3D scene block's
+        /// the 3D scene (250 ms). Each node was about 1 KB of managed memory while the reply was built (about half of it now: DESIGN.md, "The capture's write path") and 100 to 115 characters of JSON
+        /// (more with names), so the ceiling kept one tree near 8 MB of transient heap and 0.8 to 0.9 MB of reply, the size the 3D scene block's
         /// own limits already allow (<see cref="ManagedViewSceneJson.DefaultMaxObjects"/>). Until the walk became time-sliced and the
         /// JSON moved to a worker the cap was 1500 and it was what kept the main thread's one block short; it then cut trees that had
         /// time left. Measurements: DESIGN.md, "The tree's node ceiling".
@@ -160,8 +160,25 @@ namespace Bugsee.WrapperPolicy
         public int MaxSceneChars = ManagedViewSceneJson.DefaultMaxChars;
         /// <summary>True once the scene's share of the write time is spent: the remaining objects are left out.</summary>
         public Func<bool> SceneExpired;
-        /// <summary>Called with the complete tree-only JSON just before the scene is built and written, so a reply that cannot wait for the scene can still give the tree.</summary>
+        /// <summary>
+        /// <see cref="ManagedViewTreeJson"/> only: called with the complete tree-only JSON just before the scene is built and written, so a
+        /// reply that cannot wait for the scene can still give the tree. It costs a copy of the whole tree; the writer a capture uses
+        /// (<see cref="ManagedViewSnapshotJson"/>) publishes the text it has instead (<see cref="OnTreeComplete"/>).
+        /// </summary>
         public Action<string> OnTreeWritten;
+        /// <summary>
+        /// <see cref="ManagedViewSnapshotJson"/> only: called when the tree is written in full, just before the scene is built and appended,
+        /// with the reply so far (everything but the root's closing brace). Whoever cannot wait for the scene closes that prefix into the
+        /// tree-only JSON (<see cref="ManagedViewJsonPrefix.Close"/>, from any thread); nothing is copied unless it does.
+        /// </summary>
+        public Action<ManagedViewJsonPrefix> OnTreeComplete;
+        /// <summary>
+        /// <see cref="ManagedViewTreeJson"/> only, the reference a new writer is compared with: every literal and number is built as a
+        /// string of its own with the calls the reply was first written with (<see cref="JsonWire.String"/>, <c>ToString("0.##")</c>,
+        /// <see cref="ManagedViewSceneJson.Num"/>) instead of being appended in place. Same characters, by a path that shares no
+        /// formatting code with the in-place writers.
+        /// </summary>
+        public bool Formatted;
         /// <summary>Out: whether the scene was written, and how many objects (of how many qualified) it carries.</summary>
         public bool SceneWritten;
         public int SceneSent;
@@ -235,6 +252,7 @@ namespace Bugsee.WrapperPolicy
             {
                 Sb = new StringBuilder(4096), Rects = secureRects, RectCount = secureCount, Scale = pixelsPerNativeUnit, Expired = expired,
                 Options = options, EmitBounds = options == null || options.EmitBounds, EmitNames = options == null || options.EmitNames,
+                Formatted = options != null && options.Formatted,
             };
             WriteNode(ctx, root, 1);
             protectedNodes = ctx.Protected;
@@ -299,6 +317,28 @@ namespace Bugsee.WrapperPolicy
             public ManagedViewWriteOptions Options;
             public bool EmitBounds;
             public bool EmitNames;
+            public bool Formatted;
+        }
+
+        // A literal and a coordinate, in place or (the reference mode, ManagedViewWriteOptions.Formatted) as the strings they were first built as.
+        static void Literal(WriteContext ctx, string s)
+        {
+            if (ctx.Formatted) ctx.Sb.Append(JsonWire.String(s));
+            else JsonWire.AppendString(ctx.Sb, s);
+        }
+
+        static void Coordinate(WriteContext ctx, float value)
+        {
+            if (ctx.Formatted) ctx.Sb.Append(FormattedNumber(value));
+            else Number(ctx.Sb, value);
+        }
+
+        /// <summary>A coordinate as the reply first wrote it: rounded to two places and formatted with <c>"0.##"</c> under the invariant culture, <c>-0</c> as <c>0</c>.</summary>
+        internal static string FormattedNumber(float value)
+        {
+            if (float.IsNaN(value) || float.IsInfinity(value)) value = 0f;
+            var text = Math.Round(value, 2).ToString("0.##", CultureInfo.InvariantCulture);
+            return text == "-0" ? "0" : text;
         }
 
         static void WriteNode(WriteContext ctx, ManagedViewNode node, int depth)
@@ -318,19 +358,20 @@ namespace Bugsee.WrapperPolicy
             sb.Append('{');
             // The literals go straight into the reply (JsonWire.AppendString, and the id's digits): no string is built per value on the way.
             sb.Append("\"id\":");
-            if (node.IdText != null) JsonWire.AppendString(sb, node.IdText);
+            if (node.IdText != null) Literal(ctx, node.IdText);
+            else if (ctx.Formatted) sb.Append(JsonWire.String(node.Id.ToString(CultureInfo.InvariantCulture)));
             else { sb.Append('"'); Whole(sb, node.Id); sb.Append('"'); }
             sb.Append(",\"class_name\":");
-            JsonWire.AppendString(sb, string.IsNullOrEmpty(node.ClassName) ? "GameObject" : node.ClassName);
+            Literal(ctx, string.IsNullOrEmpty(node.ClassName) ? "GameObject" : node.ClassName);
             // The key is absent when positions are not sent (the Structure levels: the box above only decided which labels are withheld) and for a node whose
             // position is unknown, never [0, 0, 0, 0]: the spec makes `bounds` optional for exactly these two cases.
             if (ctx.EmitBounds && hasBounds)
             {
                 sb.Append(",\"bounds\":[");
-                Number(sb, x / scale); sb.Append(',');
-                Number(sb, y / scale); sb.Append(',');
-                Number(sb, w / scale); sb.Append(',');
-                Number(sb, h / scale);
+                Coordinate(ctx, x / scale); sb.Append(',');
+                Coordinate(ctx, y / scale); sb.Append(',');
+                Coordinate(ctx, w / scale); sb.Append(',');
+                Coordinate(ctx, h / scale);
                 sb.Append(']');
             }
 
@@ -341,12 +382,12 @@ namespace Bugsee.WrapperPolicy
             if (withName || withComponents)
             {
                 sb.Append(",\"options\":{");
-                if (withName) { sb.Append("\"name\":"); JsonWire.AppendString(sb, node.Name); }
+                if (withName) { sb.Append("\"name\":"); Literal(ctx, node.Name); }
                 if (withComponents)
                 {
                     if (withName) sb.Append(',');
                     sb.Append("\"components\":");
-                    JsonWire.AppendString(sb, node.Components);
+                    Literal(ctx, node.Components);
                 }
 
                 sb.Append('}');
@@ -401,9 +442,12 @@ namespace Bugsee.WrapperPolicy
                 var written = false;
                 if (ctx.Options.Scene != null)
                 {
+                    // (the scene writer appends to a JsonCharBuffer; this writer keeps its StringBuilder, so the block is written apart and added)
+                    var scene = new JsonCharBuffer();
                     written = ManagedViewSceneJson.Write(
-                        sb, ctx.Options.Scene, ctx.Options.MaxSceneObjects, ctx.Options.MaxSceneChars, ctx.Options.SceneExpired,
-                        out sent, out sceneTruncated);
+                        scene, ctx.Options.Scene, ctx.Options.MaxSceneObjects, ctx.Options.MaxSceneChars, ctx.Options.SceneExpired,
+                        out sent, out sceneTruncated, ctx.Formatted);
+                    sb.Append(scene.Chars, 0, scene.Length);
                 }
 
                 ctx.Options.SceneWritten = written;

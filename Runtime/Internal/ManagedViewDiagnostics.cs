@@ -28,6 +28,34 @@ namespace Bugsee.Internal
         /// <summary>Whether the last 3D scene read used what the tree walk found (true) or walked every transform itself (false: the feed was off, or the tree skipped something it cannot resume from, e.g. a root object appeared during the walk). Written on the main thread.</summary>
         public static volatile bool LastSceneFeedUsed;
 
+        /// <summary>
+        /// True: after each reply the worker writes the same snapshot once more with the reference writer (the tree of node objects, a string
+        /// per literal and number, as the reply was first written) and compares the two texts (the sample's proof on a device that the
+        /// reply is character for character what it was). Doubles a capture's worker cost: for measurement runs only.
+        /// </summary>
+        public static volatile bool CheckWriter;
+
+        /// <summary>Replies compared while <see cref="CheckWriter"/> was on, how many differed, and where the first one did (null: none).</summary>
+        public static int WriterChecks => ManagedViewHierarchy.WriterChecks;
+        public static int WriterMismatches => ManagedViewHierarchy.WriterMismatches;
+        public static string WriterMismatch => ManagedViewHierarchy.WriterMismatch;
+
+        /// <summary>Managed bytes of the arrays kept for the next capture right now (0 once they were dropped: 30 s without a capture, or <c>Application.lowMemory</c>).</summary>
+        public static long KeptBufferBytes => ManagedViewHierarchy.Buffers.KeptBytes;
+
+        /// <summary>Lets go of the arrays kept for the next capture, as <c>Application.lowMemory</c> does (the sample measures a capture that allocates its own).</summary>
+        public static void DropBuffers() => ManagedViewHierarchy.Buffers.Drop();
+
+        /// <summary>Set before the launch: the worker's code is not run once ahead of the first capture (the sample measures a cold first capture with and without it).</summary>
+        public static volatile bool SkipWarmUp;
+
+        static double _warmUpMs = -1;
+
+        /// <summary>How long the warm-up run took on its pool thread, in ms; negative while it has not run (or was skipped).</summary>
+        public static double WarmUpMs => Volatile.Read(ref _warmUpMs);
+
+        internal static void NoteWarmUp(double ms) => Volatile.Write(ref _warmUpMs, ms);
+
         /// <summary>The captures settled so far (replied or answered null).</summary>
         public static int Count => Volatile.Read(ref _count);
 

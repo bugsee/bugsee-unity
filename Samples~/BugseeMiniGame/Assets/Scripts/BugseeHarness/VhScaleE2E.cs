@@ -141,7 +141,12 @@ namespace Bugsee.Sample
         /// The tree's node ceilings to measure on each scene, one after the other (<see cref="ManagedViewDiagnostics.MaxNodesOverride"/>; 0 is the
         /// SDK's own). Null: the SDK's own only. "1500,0" compares the cap the tree had before with the ceiling it has now, on the same scene in one launch.
         /// </param>
-        public static IEnumerator Run(bool unsliced, int[] counts = null, int[] ceilings = null)
+        /// <param name="checkWriter">
+        /// True: every reply is also written by the reference writer and the two texts are compared (<see cref="ManagedViewDiagnostics.CheckWriter"/>);
+        /// the counts are logged per capture and at the end. The comparison runs on the worker after the reply and allocates what the old
+        /// writer did, so the heap and the worker times of such a run are not measurements.
+        /// </param>
+        public static IEnumerator Run(bool unsliced, int[] counts = null, int[] ceilings = null, bool checkWriter = false)
         {
             Counts = counts ?? DefaultCounts;
             if (ceilings == null || ceilings.Length == 0) ceilings = new[] { 0 };
@@ -150,10 +155,12 @@ namespace Bugsee.Sample
             Debug.Log("[VHSCALE] start launched=" + Bugsee.IsLaunched + " dev=" + Debug.isDebugBuild + " unity=" + Application.unityVersion
                 + " refresh=" + RefreshHz() + " target=" + Application.targetFrameRate + " vsync=" + QualitySettings.vSyncCount
                 + " screen=" + Screen.width + "x" + Screen.height + " runs=" + Runs + " unsliced=" + unsliced
-                + " ceilings=" + string.Join(",", ceilings) + " defaultCeiling=" + ManagedViewBudget.DefaultMaxNodes);
+                + " ceilings=" + string.Join(",", ceilings) + " defaultCeiling=" + ManagedViewBudget.DefaultMaxNodes
+                + " checkWriter=" + checkWriter + " warmUpMs=" + F(ManagedViewDiagnostics.WarmUpMs));
             CheckProjection();
             yield return MicroCost();
             ManagedViewDiagnostics.LogEveryCapture = true;
+            ManagedViewDiagnostics.CheckWriter = checkWriter;
             ManagedViewDiagnostics.SliceMsOverride = unsliced ? 1000 : 0;
             try
             {
@@ -185,6 +192,11 @@ namespace Bugsee.Sample
                             var frames = new List<float>(512);
                             // The managed heap the capture allocates on both threads (the snapshot, the tree, the JSON and its copies): what the heap in
                             // use grows by from the call to the frame that sees the reply, with the collector off in between so nothing is freed under the count.
+                            // Odd runs start with nothing kept from the capture before (what a report's one capture allocates); even runs use the
+                            // arrays the odd run left (a second capture inside the 30 s the arrays are kept).
+                            var fresh = run % 2 == 1;
+                            if (fresh) ManagedViewDiagnostics.DropBuffers();
+                            var keptBefore = ManagedViewDiagnostics.KeptBufferBytes;
                             GC.Collect();
                             yield return null;
                             var gcMode = GcOff();
@@ -222,6 +234,10 @@ namespace Bugsee.Sample
                                     + " workerStartMs=" + F(st.WorkerStartMs) + " treeWrittenMs=" + F(st.TreeWrittenMs)
                                     + " totalMs=" + F(st.TotalMs) + " truncated=" + st.Truncated + " cut=" + st.Cut
                                     + " snapshotSlots=" + st.SnapshotCapacity + " snapshotKB=" + F(st.SnapshotBytes / 1024.0) + " heapKB=" + F(heapKb)
+                                    + " fresh=" + fresh + " keptBeforeKB=" + F(keptBefore / 1024.0) + " keptAfterKB=" + F(ManagedViewDiagnostics.KeptBufferBytes / 1024.0)
+                                    + " bufferReused=" + st.BufferReused + " bufferEstimate=" + st.BufferEstimate + " bufferCapacity=" + st.BufferCapacity
+                                    + " handOffMs=" + F(st.HandOffMs) + " replyCallMs=" + F(st.ReplyCallMs)
+                                    + (checkWriter ? " writerChecks=" + ManagedViewDiagnostics.WriterChecks + " writerMismatches=" + ManagedViewDiagnostics.WriterMismatches : "")
                                     + " scene=" + st.Scene + " sceneObjects=" + st.SceneObjects + " sceneCameras=" + st.SceneCameras + " sceneChars=" + st.SceneChars
                                     + " sceneUnits=" + st.SceneUnits + " sceneRenderers=" + st.SceneRenderers + " sceneMainMs=" + F(st.SceneMainMs) + " sceneWorkerMs=" + F(st.SceneWorkerMs) + " sceneTruncated=" + st.SceneTruncated
                                     + " usPerNode=" + (st.Nodes > 0 ? (st.MainMs * 1000.0 / st.Nodes).ToString("F2", CultureInfo.InvariantCulture) : "n/a")
@@ -250,8 +266,12 @@ namespace Bugsee.Sample
                 ManagedViewDiagnostics.SliceMsOverride = 0;
                 ManagedViewDiagnostics.MaxNodesOverride = ceilingBefore;
                 ManagedViewDiagnostics.LogEveryCapture = false;
+                ManagedViewDiagnostics.CheckWriter = false;
                 GcRestore(gcModeAtStart); // (a capture that never replied, or a scenario stopped mid-capture, left the collector off)
                 RestoreCamera();
+                if (checkWriter)
+                    Debug.Log("[VHSCALE] writer check: compared=" + ManagedViewDiagnostics.WriterChecks + " mismatched=" + ManagedViewDiagnostics.WriterMismatches
+                        + (ManagedViewDiagnostics.WriterMismatch == null ? "" : " first: " + ManagedViewDiagnostics.WriterMismatch));
                 Debug.Log("[VHSCALE] done");
             }
         }
@@ -424,10 +444,44 @@ namespace Bugsee.Sample
             Time("GetChild", go => { var t = go.transform; if (t.childCount > 0) sink += t.GetChild(0).GetInstanceID(); });
             Time("GetType().Name", go => { if (go.TryGetComponent<Transform>(out var tr)) sink += tr.GetType().Name.Length; });
             CheckReads(all);
+            PrefixCloseCost();
             Debug.Log("[VHSCALE] cost us/call over " + all.Count + " objects: " + string.Join(" ", lines) + " (sink " + sink + ")");
             Alternatives(all, cam);
             UnityEngine.Object.Destroy(root);
             yield return null;
+        }
+
+        // What the reply timer does at its deadline when the worker has written the tree but not the scene: closes the published prefix into a
+        // string (two copies of the tree's text). Wall time and the managed heap it allocated, for the tree of 1500, 4000 and 8000 nodes
+        // (about 190 characters a node), best and worst of five, ms. Logged as `[VHSCALE] prefix close`.
+        static void PrefixCloseCost()
+        {
+            var sw = new System.Diagnostics.Stopwatch();
+            var lines = new List<string>();
+            foreach (var nodes in new[] { 1500, 4000, 8000 })
+            {
+                var chars = new char[nodes * 190];
+                for (var i = 0; i < chars.Length; i++) chars[i] = (char)('a' + i % 26);
+                var prefix = new global::Bugsee.WrapperPolicy.ManagedViewJsonPrefix(chars, chars.Length - 1);
+                double best = double.MaxValue, worst = 0;
+                long heap = 0;
+                for (var pass = 0; pass < 5; pass++)
+                {
+                    var before = GC.GetTotalMemory(false);
+                    sw.Restart();
+                    var text = prefix.Close();
+                    sw.Stop();
+                    heap = GC.GetTotalMemory(false) - before;
+                    var ms = sw.Elapsed.TotalMilliseconds;
+                    if (ms < best) best = ms;
+                    if (ms > worst) worst = ms;
+                    if (text.Length != chars.Length) Debug.Log("[VHSCALE] prefix close: wrong length");
+                }
+
+                lines.Add(nodes + " nodes " + (chars.Length * 2 / 1024) + " KB text: " + F(best) + ".." + F(worst) + " ms, heap +" + heap / 1024 + " KB");
+            }
+
+            Debug.Log("[VHSCALE] prefix close " + string.Join("; ", lines));
         }
 
         // The walk's managed per-node work against what it replaced, in nanoseconds per call on this device (best of three passes), over

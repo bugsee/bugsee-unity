@@ -36,9 +36,17 @@ namespace Bugsee.WrapperPolicy
         public double TotalMs;
         /// <summary>From the request: when the worker started on the snapshot, and when the tree's JSON was finished: complete, before the scene is built and written, or cut by the write deadline (see <see cref="Cut"/>); 0 when no JSON was written.</summary>
         public double WorkerStartMs, TreeWrittenMs;
+        /// <summary>From the request: when the main thread handed the snapshot to the worker (<see cref="WorkerStartMs"/> minus this is how long the thread pool took to start it).</summary>
+        public double HandOffMs;
         /// <summary>Node slots the snapshot's arrays held when the walk ended, and their managed size in bytes (<see cref="ManagedViewSnapshot.AllocatedBytes"/>).</summary>
         public int SnapshotCapacity;
         public long SnapshotBytes;
+        /// <summary>Characters the reply was estimated at before the write (<see cref="ManagedViewSnapshotJson.EstimateChars"/>), and the buffer's size after it (more than the estimate: a kept buffer that was bigger, or the reply outgrew it).</summary>
+        public int BufferEstimate, BufferCapacity;
+        /// <summary>True when the reply was written into a buffer kept from an earlier capture (<see cref="ManagedViewBuffers"/>).</summary>
+        public bool BufferReused;
+        /// <summary>How long the reply callbacks took (on Android the JNI call that hands the string to the SDK, which attaches the thread first), in ms; part of <see cref="TotalMs"/>.</summary>
+        public double ReplyCallMs;
         /// <summary>The node budget, the walk's deadline or the write's deadline left something out.</summary>
         public bool Truncated;
         /// <summary>The write deadline stopped the JSON.</summary>
@@ -68,9 +76,32 @@ namespace Bugsee.WrapperPolicy
     /// deadline counted from the request, and a timer on its own thread answers null when the capture has not replied by
     /// <see cref="ManagedViewRequests.ReplyDeadlineMs"/> (so it fires also when the main thread is stalled or paused), so a request
     /// is always settled and never late. All members except the ones documented otherwise run on the main thread.
+    ///
+    /// The worker writes the JSON from the snapshot's arrays into one character buffer (<see cref="ManagedViewSnapshotJson"/>): no tree
+    /// of node objects, no string per value, and no copy of the tree for the timer (it closes the buffer's text itself if it has to
+    /// answer before the scene is written). With <see cref="ManagedViewBuffers"/> the arrays are used again by the next capture.
     /// </summary>
     public sealed class ManagedViewCaptureEngine
     {
+        readonly ManagedViewBuffers _buffers;
+        IDisposable _idleDrop;
+        int _writerChecks, _writerMismatches;
+        string _writerMismatch;
+
+        /// <summary>
+        /// Any thread, read by the worker: after each reply the same snapshot is written once more by the reference writer
+        /// (<see cref="ManagedViewSnapshot.ToTree"/> and <see cref="ManagedViewTreeJson"/> with <see cref="ManagedViewWriteOptions.Formatted"/>:
+        /// the tree of node objects, a string per literal and per number) and the two texts are compared. For the sample's measurement
+        /// runs on a device, where it shows the reply is character for character what it was; it doubles the capture's cost, so never on by default.
+        /// </summary>
+        public volatile bool CheckWriter;
+
+        /// <summary>Replies compared with the reference writer since the start (<see cref="CheckWriter"/>), and how many differed.</summary>
+        public int WriterChecks => System.Threading.Volatile.Read(ref _writerChecks);
+        public int WriterMismatches => System.Threading.Volatile.Read(ref _writerMismatches);
+        /// <summary>Where the first reply that differed did: the index and a few characters of both texts; null when none did.</summary>
+        public string WriterMismatch => System.Threading.Volatile.Read(ref _writerMismatch);
+
         readonly Func<double> _nowMs;
         readonly Action<Action> _runWorker;
         readonly Func<double, Action, IDisposable> _schedule;
@@ -93,11 +124,17 @@ namespace Bugsee.WrapperPolicy
         /// <param name="seal">Main thread: adds what only the main thread can read (the secure rectangles) once the walk is complete.</param>
         /// <param name="sliceMs">The main-thread time one frame may give the walk.</param>
         /// <param name="report">Called once per capture, on the thread that settled it.</param>
+        /// <param name="buffers">
+        /// Where the worker takes the reply's buffer and scratch from and gives them back, with the snapshot once its reply is written
+        /// (so <paramref name="begin"/> should take its snapshot from the same place). Null: every capture allocates its own and leaves
+        /// the snapshot alone.
+        /// </param>
         public ManagedViewCaptureEngine(
             Func<double> nowMs, Action<Action> runWorker, Func<double, Action, IDisposable> schedule,
             Func<ManagedViewBudget, IManagedViewSource> begin, Action<ManagedViewSnapshot> seal, Func<double> sliceMs,
-            Action<ManagedViewCaptureStats> report)
+            Action<ManagedViewCaptureStats> report, ManagedViewBuffers buffers = null)
         {
+            _buffers = buffers;
             _nowMs = nowMs;
             _runWorker = runWorker;
             _schedule = schedule;
@@ -254,6 +291,7 @@ namespace Bugsee.WrapperPolicy
             {
                 _seal(job.Source.Snapshot);
                 job.Handed = true;
+                job.HandOffMs = _nowMs() - job.AskedAt;
                 var snapshot = job.Source.Snapshot;
                 var small = snapshot.Count <= ManagedViewRequests.InlineMaxNodes
                     && (snapshot.Scene == null || snapshot.Scene.ObjectCount <= ManagedViewRequests.InlineMaxNodes);
@@ -315,18 +353,22 @@ namespace Bugsee.WrapperPolicy
             job.Settle(null, "aborted");
         }
 
-        // Worker thread.
+        // Worker thread (the main thread for a small snapshot answered inside the request). The snapshot is the worker's from the
+        // hand-off on: when the reply is written it goes back to the buffers with everything else the write used.
         void Work(Job job)
         {
-            if (job.IsSettled) return;
-            var started = _nowMs();
-            job.WorkerStartMs = started - job.AskedAt;
+            var buffers = _buffers;
+            var snapshot = job.Source.Snapshot;
+            JsonCharBuffer chars = null;
+            ManagedViewWriteScratch scratch = null;
+            ManagedViewSceneDocument document = null;
             try
             {
-                var snapshot = job.Source.Snapshot;
+                if (job.IsSettled) return;
+                var started = _nowMs();
+                job.WorkerStartMs = started - job.AskedAt;
                 job.SnapshotCapacity = snapshot.Capacity;
                 job.SnapshotBytes = snapshot.AllocatedBytes;
-                var tree = snapshot.ToTree();
                 // Names and positions each need both: the walk says it read them and the level this capture was started for sends them
                 // (the writer adds the scene block only where it writes bounds).
                 var options = new ManagedViewWriteOptions
@@ -334,8 +376,8 @@ namespace Bugsee.WrapperPolicy
                     EmitBounds = snapshot.EmitBounds && SceneGraphCaptureOption.SendsPositions(job.Level),
                     EmitNames = snapshot.EmitNames && SceneGraphCaptureOption.SendsNames(job.Level),
                     SceneExpired = job.WriteExpired,
-                    // (the time first: the deadline timer may settle with the tree-only JSON the moment it is published)
-                    OnTreeWritten = json => { job.TreeWrittenMs = _nowMs() - job.AskedAt; job.TreeOnlyJson = json; },
+                    // (the time first: the deadline timer may settle with the tree the moment it is published)
+                    OnTreeComplete = prefix => { job.TreeWrittenMs = _nowMs() - job.AskedAt; job.TreePrefix = prefix; },
                 };
                 if (snapshot.Scene != null)
                 {
@@ -344,15 +386,22 @@ namespace Bugsee.WrapperPolicy
                     {
                         if (job.SceneBuildExpired()) return null; // no time left for the scene: the finished tree is answered as it is
                         var sceneStarted = _nowMs();
-                        try { return ManagedViewSceneBuilder.Build(snapshot.Scene, job.SceneBuildExpired); }
+                        try
+                        {
+                            document = buffers?.RentDocument();
+                            return ManagedViewSceneBuilder.Build(snapshot.Scene, job.SceneBuildExpired, document);
+                        }
                         catch (Exception) { return null; } // the scene is best effort: the tree is still answered
                         finally { job.SceneWorkerMs = _nowMs() - sceneStarted; }
                     };
                 }
 
-                var json = ManagedViewTreeJson.Write(
-                    tree, snapshot.SecureRects, snapshot.SecureCount, snapshot.PixelsPerNativeUnit,
-                    job.WriteExpired, out var secured, out var cut, options);
+                var estimate = ManagedViewSnapshotJson.EstimateChars(snapshot, options);
+                chars = buffers != null ? buffers.RentChars(estimate, out job.BufferReused) : new JsonCharBuffer(estimate);
+                job.BufferEstimate = estimate;
+                scratch = buffers != null ? buffers.RentScratch() : new ManagedViewWriteScratch();
+                var json = ManagedViewSnapshotJson.Write(snapshot, chars, scratch, job.WriteExpired, out var secured, out var cut, options);
+                job.BufferCapacity = chars.Capacity;
                 job.Scene = options.SceneWritten;
                 job.SceneObjects = options.SceneSent;
                 job.SceneCameras = options.Scene == null ? 0 : options.Scene.Cameras.Count;
@@ -370,10 +419,80 @@ namespace Bugsee.WrapperPolicy
                 job.Cut = cut;
                 job.Truncated = cut || snapshot.AnyTruncated;
                 job.Settle(json, json == null ? "error: no tree" : null);
+                if (CheckWriter && json != null) Check(snapshot, json, options, cut || job.WriteExpired());
             }
             catch (Exception ex)
             {
                 job.Settle(null, "error: " + ex.Message);
+            }
+            finally
+            {
+                // The capture is settled (by this worker or by the timer): nothing answers with the tree's text any more, and the job,
+                // which stays the engine's until the next frame (longer while the app is paused), must not hold the buffer's array.
+                job.TreePrefix = null;
+                if (buffers != null)
+                {
+                    // The timer may still be closing the tree's text out of the buffer for a reply it is about to lose (this capture is
+                    // settled by now, here or by the timer itself): whatever it reads then is dropped by the one-reply rule.
+                    buffers.Return(chars);
+                    buffers.Return(scratch);
+                    buffers.Return(document);
+                    buffers.Return(snapshot);
+                    DropBuffersWhenIdle(buffers);
+                }
+            }
+        }
+
+        // The arrays just given back are let go when no capture uses them for a while (a timer; the one of the capture before is cancelled).
+        // A timer that finds them used since it was started (a capture that took a snapshot and never reached its worker, or a late
+        // worker that replaced a newer timer with its own) starts another one, so what is kept is always dropped in the end.
+        void DropBuffersWhenIdle(ManagedViewBuffers buffers)
+        {
+            IDisposable timer = null;
+            try
+            {
+                var uses = buffers.Uses;
+                timer = _schedule(ManagedViewBuffers.IdleDropMs, () =>
+                {
+                    if (!buffers.DropIfIdle(uses) && buffers.KeptBytes > 0) DropBuffersWhenIdle(buffers);
+                });
+            }
+            catch (Exception) { /* no timer: the arrays stay until the next capture or Application.lowMemory */ }
+
+            var previous = System.Threading.Interlocked.Exchange(ref _idleDrop, timer);
+            try { previous?.Dispose(); } catch (Exception) { }
+        }
+
+        // Worker thread, after the reply: the reference writer on the same snapshot (see CheckWriter). A write that met a deadline is not
+        // compared (the reference is not timed); the scene is the document the reply was written from.
+        void Check(ManagedViewSnapshot snapshot, string json, ManagedViewWriteOptions used, bool timed)
+        {
+            if (timed) return;
+            try
+            {
+                var reference = new ManagedViewWriteOptions
+                {
+                    EmitBounds = used.EmitBounds, EmitNames = used.EmitNames, Scene = used.Scene, MaxSceneObjects = used.MaxSceneObjects,
+                    MaxSceneChars = used.MaxSceneChars, Formatted = true,
+                };
+                var expected = ManagedViewTreeJson.Write(
+                    snapshot.ToTree(), snapshot.SecureRects, snapshot.SecureCount, snapshot.PixelsPerNativeUnit, null, out _, out _, reference);
+                System.Threading.Interlocked.Increment(ref _writerChecks);
+                if (string.Equals(expected, json, StringComparison.Ordinal)) return;
+                System.Threading.Interlocked.Increment(ref _writerMismatches);
+                var at = 0;
+                var shorter = Math.Min(expected == null ? 0 : expected.Length, json.Length);
+                while (at < shorter && expected[at] == json[at]) at++;
+                var from = Math.Max(0, at - 40);
+                var note = "at " + at + " of " + json.Length + "/" + (expected == null ? -1 : expected.Length) + ": reply ..."
+                    + json.Substring(from, Math.Min(80, json.Length - from)) + "... reference ..."
+                    + (expected == null ? "null" : expected.Substring(from, Math.Min(80, expected.Length - from))) + "...";
+                System.Threading.Interlocked.CompareExchange(ref _writerMismatch, note, null);
+            }
+            catch (Exception ex)
+            {
+                System.Threading.Interlocked.Increment(ref _writerMismatches);
+                System.Threading.Interlocked.CompareExchange(ref _writerMismatch, "the reference writer failed: " + ex.Message, null);
             }
         }
 
@@ -409,8 +528,11 @@ namespace Bugsee.WrapperPolicy
             public int Slices;
             public double MainMs, MaxSliceMs, WorkerMs;
             public double WorkerStartMs, TreeWrittenMs; // written by the worker before it settles
+            public double HandOffMs;
             public int SnapshotCapacity;
             public long SnapshotBytes;
+            public int BufferEstimate, BufferCapacity;
+            public bool BufferReused;
             public int Nodes, Chars, Secured;
             public bool Truncated, Cut;
             public bool Scene, SceneTruncated;
@@ -419,14 +541,18 @@ namespace Bugsee.WrapperPolicy
             public int SceneUnits, SceneRenderers;
 
             public readonly SceneGraphCapture Level;
-            string _treeOnlyJson;
-            /// <summary>The finished tree without its scene, once the worker has it: what the deadline timer answers if the scene is still being built.</summary>
-            public string TreeOnlyJson { get => System.Threading.Volatile.Read(ref _treeOnlyJson); set => System.Threading.Volatile.Write(ref _treeOnlyJson, value); }
+            ManagedViewJsonPrefix _treePrefix;
+            /// <summary>
+            /// The finished tree without its scene, once the worker has written it: the text in the reply's buffer up to where the scene
+            /// goes. The deadline timer closes it into the reply if the scene is still being built; the worker only appends after it.
+            /// </summary>
+            public ManagedViewJsonPrefix TreePrefix { get => System.Threading.Volatile.Read(ref _treePrefix); set => System.Threading.Volatile.Write(ref _treePrefix, value); }
 
             public void SettleAtDeadline()
             {
-                var tree = TreeOnlyJson;
-                if (tree != null) Settle(tree, null); else Settle(null, "deadline");
+                var tree = TreePrefix;
+                // (not when the worker has already answered: its buffer may be the next capture's by now)
+                if (tree != null && !IsSettled) Settle(tree.Close(), null, treeOnly: true); else Settle(null, "deadline");
             }
 
             public Job(ManagedViewCaptureEngine engine, ManagedViewRequests.Once first, double askedAt, IManagedViewSource source, SceneGraphCapture level)
@@ -469,7 +595,8 @@ namespace Bugsee.WrapperPolicy
             }
 
             /// <summary>Answers every request with <paramref name="json"/> (null when <paramref name="failure"/> says why) the first time only.</summary>
-            public void Settle(string json, string failure)
+            /// <param name="treeOnly">The reply is the tree as the timer closed it: it carries no scene, whatever the worker has written since.</param>
+            public void Settle(string json, string failure, bool treeOnly = false)
             {
                 ManagedViewRequests.Once[] waiters;
                 IDisposable timer;
@@ -483,20 +610,27 @@ namespace Bugsee.WrapperPolicy
                 }
 
                 try { timer?.Dispose(); } catch (Exception) { }
+                var replyStarted = _engine._nowMs();
                 for (var i = 0; i < waiters.Length; i++)
                 {
                     try { waiters[i].Reply(json); } catch (Exception) { }
                 }
+
+                var replyCallMs = _engine._nowMs() - replyStarted;
+                var withScene = json != null && !treeOnly;
 
                 _engine.Notify(new ManagedViewCaptureStats
                 {
                     Nodes = Nodes, Chars = Chars, Secured = Secured, Slices = Slices, MainMs = MainMs, MaxSliceMs = MaxSliceMs,
                     WorkerMs = WorkerMs, TotalMs = _engine._nowMs() - AskedAt, Truncated = Truncated, Cut = Cut,
                     WorkerStartMs = WorkerStartMs, TreeWrittenMs = TreeWrittenMs, SnapshotCapacity = SnapshotCapacity, SnapshotBytes = SnapshotBytes,
+                    BufferEstimate = BufferEstimate, BufferCapacity = BufferCapacity, BufferReused = BufferReused, ReplyCallMs = replyCallMs,
+                    HandOffMs = HandOffMs,
                     Requests = waiters.Length, Replied = json != null, Outcome = json != null ? "reply" : failure ?? "error",
-                    // The scene numbers belong to the reply that won: a null answer (the deadline beat the worker) reports none.
-                    Scene = json != null && Scene, SceneObjects = json != null ? SceneObjects : 0, SceneCameras = json != null ? SceneCameras : 0,
-                    SceneTruncated = json != null && SceneTruncated, SceneChars = json != null ? SceneChars : 0, SceneWorkerMs = SceneWorkerMs,
+                    // The scene numbers belong to the reply that won: a null answer (the deadline beat the worker) reports none, and neither
+                    // does the tree the timer answered with while the worker was still on the scene.
+                    Scene = withScene && Scene, SceneObjects = withScene ? SceneObjects : 0, SceneCameras = withScene ? SceneCameras : 0,
+                    SceneTruncated = withScene && SceneTruncated, SceneChars = withScene ? SceneChars : 0, SceneWorkerMs = SceneWorkerMs,
                     SceneMainMs = SceneMainMs, SceneUnits = SceneUnits, SceneRenderers = SceneRenderers,
                 });
             }

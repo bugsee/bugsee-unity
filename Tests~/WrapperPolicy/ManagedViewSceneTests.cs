@@ -112,7 +112,7 @@ namespace Bugsee.WrapperPolicy.Tests
         static JsonElement SceneOf(ManagedViewSceneSnapshot snapshot, int maxObjects = ManagedViewSceneJson.DefaultMaxObjects, Func<bool> expired = null, int maxChars = ManagedViewSceneJson.DefaultMaxChars)
         {
             var doc = ManagedViewSceneBuilder.Build(snapshot, expired);
-            var sb = new StringBuilder("{");
+            var sb = new JsonCharBuffer().Append("{");
             ManagedViewSceneJson.Write(sb, doc, maxObjects, maxChars, expired, out _, out _);
             sb.Append('}');
             return JsonDocument.Parse(sb.ToString().Replace("{,", "{")).RootElement.GetProperty("scene");
@@ -422,7 +422,7 @@ namespace Bugsee.WrapperPolicy.Tests
             var s = new ManagedViewSceneSnapshot();
             AddCamera(s, 1, Identity, 0, 0, 0, Perspective(60, 1.0, 0.3, 1000), false, 0.3f, 1000f, 0f, new[] { 0f, 0f, 1f, 1f });
             for (var i = 0; i < 100; i++) AddBox(s, 100 + i, Trs(Identity, 0, 0, 5 + i), 1, 1, 1);
-            var sb = new StringBuilder();
+            var sb = new JsonCharBuffer();
             ManagedViewSceneJson.Write(sb, ManagedViewSceneBuilder.Build(s), 1000, 2500, null, out _, out var truncated);
             Assert.That(sb.Length, Is.LessThanOrEqualTo(2500));
             Assert.That(truncated, Is.True);
@@ -431,7 +431,7 @@ namespace Bugsee.WrapperPolicy.Tests
         [Test]
         public void AHeaderAndCamerasThatFillTheCapMeanNoSceneAtAll()
         {
-            var sb = new StringBuilder("{\"x\":1");
+            var sb = new JsonCharBuffer().Append("{\"x\":1");
             var before = sb.ToString();
             var wrote = ManagedViewSceneJson.Write(sb, ManagedViewSceneBuilder.Build(Fixture()), 100, 1, null, out var sent, out _);
             Assert.That(wrote, Is.False);
@@ -485,7 +485,7 @@ namespace Bugsee.WrapperPolicy.Tests
         {
             var doc = new ManagedViewSceneDocument { Qualified = 1 };
             doc.Objects.Add(new SceneObjectDoc { Id = 1, CX = 1e100, CY = 1e100, CZ = 1e100, SX = 1e100, SY = 1e100, SZ = 1e100, QW = 1 });
-            var sb = new StringBuilder();
+            var sb = new JsonCharBuffer();
             ManagedViewSceneJson.Write(sb, doc, 10, 700, null, out var sent, out var truncated);
             Assert.That(sb.Length, Is.LessThanOrEqualTo(700));
             Assert.That(sent, Is.EqualTo(0));
@@ -654,7 +654,7 @@ namespace Bugsee.WrapperPolicy.Tests
             try
             {
                 Thread.CurrentThread.CurrentCulture = new CultureInfo("de-DE");
-                var sb = new StringBuilder();
+                var sb = new JsonCharBuffer();
                 var doc = ManagedViewSceneBuilder.Build(Fixture());
                 ManagedViewSceneJson.Write(sb, doc, 100, 100000, null, out _, out _);
                 var text = sb.ToString();
