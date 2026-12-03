@@ -19,6 +19,9 @@ namespace Bugsee.Internal
         /// <summary>When above 0, the main thread's per-frame slice of the walk in ms instead of 5% of the frame (the sample compares slicings).</summary>
         public static double SliceMsOverride;
 
+        /// <summary>When above 0, the tree's node ceiling instead of <see cref="ManagedViewBudget.DefaultMaxNodes"/> (the sample measures what a ceiling costs; 1500 is the cap the tree had before).</summary>
+        public static int MaxNodesOverride;
+
         /// <summary>True: the 3D scene read walks every transform itself instead of using what the tree walk found (the sample's comparison of the two on one scene: the replies must be identical).</summary>
         public static bool DisableSceneFeed;
 

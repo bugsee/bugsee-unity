@@ -538,9 +538,10 @@ namespace Bugsee.WrapperPolicy.Tests
         [Test]
         public void A_tree_of_many_thousands_of_objects_cut_at_the_node_limit_hands_over_the_rest_in_order()
         {
+            // More objects than the ceiling, whatever it is: each root holds 421 of them.
             var scene = new Scene();
             var id = 0;
-            for (var r = 0; r < 20; r++)
+            for (var r = 0; r < ManagedViewBudget.DefaultMaxNodes / 421 + 3; r++)
             {
                 var root = new Node { Name = "r" + r, Renderer = id++ };
                 scene.Roots.Add(root);
@@ -552,10 +553,10 @@ namespace Bugsee.WrapperPolicy.Tests
             }
 
             var scenes = new List<Scene> { scene };
-            Assert.That(CountNodes(scenes), Is.GreaterThan(8000));
+            Assert.That(CountNodes(scenes), Is.GreaterThan(ManagedViewBudget.DefaultMaxNodes + 400));
             var feed = TreeWalk(scenes, ManagedViewBudget.DefaultMaxNodes);
             Assert.That(feed.Cut, Is.True);
-            Assert.That(feed.Units, Is.LessThanOrEqualTo(ManagedViewBudget.DefaultMaxNodes));
+            Assert.That(feed.Units, Is.LessThanOrEqualTo(ManagedViewBudget.DefaultMaxNodes).And.GreaterThan(ManagedViewBudget.DefaultMaxNodes - 3), "the tree read up to the ceiling (the root and the scene node are two of its nodes)");
             Assert.That(FedWalk(scenes, feed), Is.EqualTo(FullWalk(scenes)));
         }
     }

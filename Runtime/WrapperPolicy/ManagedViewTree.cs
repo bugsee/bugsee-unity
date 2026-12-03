@@ -29,12 +29,23 @@ namespace Bugsee.WrapperPolicy
     }
 
     /// <summary>
-    /// What one hierarchy walk may cost: a node count, a depth and a deadline. The walk stops taking nodes once any of
-    /// them is spent, and the result says it was cut short. Pure so it can be unit-tested.
+    /// What one hierarchy walk may cost: a deadline, a depth and a node count. The walk stops taking nodes once any of
+    /// them is spent, and the result says it was cut short. Time is the limit a capture normally meets (the walk gets 5% of
+    /// each frame until its deadline); the node count is a safety ceiling above what that time reads. Pure so it can be unit-tested.
     /// </summary>
     public sealed class ManagedViewBudget
     {
-        public const int DefaultMaxNodes = 1500;
+        /// <summary>
+        /// The node ceiling: the most nodes one tree holds, the root and the scene nodes included. It is not what stops a tree on today's
+        /// phones (the deadline is: in its 150 ms an iPhone XS reads about 1650 to 8000 nodes of a big scene, a HONOR WOD-LX1 about 650 to
+        /// 900), it bounds what a capture can cost where time does not: a faster phone, a scene of very cheap objects, the level without
+        /// the 3D scene (250 ms). Each node is about 1 KB of managed memory while the reply is built and 100 to 115 characters of JSON
+        /// (more with names), so the ceiling keeps one tree near 8 MB of transient heap and 0.8 to 0.9 MB of reply, the size the 3D scene block's
+        /// own limits already allow (<see cref="ManagedViewSceneJson.DefaultMaxObjects"/>). Until the walk became time-sliced and the
+        /// JSON moved to a worker the cap was 1500 and it was what kept the main thread's one block short; it then cut trees that had
+        /// time left. Measurements: DESIGN.md, "The tree's node ceiling".
+        /// </summary>
+        public const int DefaultMaxNodes = 8000;
         public const int DefaultMaxDepth = 24;
 
         readonly int _maxNodes;
@@ -75,6 +86,9 @@ namespace Bugsee.WrapperPolicy
         public bool Truncated { get; private set; }
 
         public int Taken => _taken;
+
+        /// <summary>The node count this walk stops at (the ceiling, see <see cref="DefaultMaxNodes"/>): the walker sizes its snapshot by it.</summary>
+        public int MaxNodes => _maxNodes;
 
         /// <summary>
         /// True when no further node can be taken; the walk should stop looking at siblings. Asked while a node is waiting to
@@ -302,8 +316,12 @@ namespace Bugsee.WrapperPolicy
             if (isProtected && (hasName || !string.IsNullOrEmpty(node.Components))) ctx.Protected++;
 
             sb.Append('{');
-            sb.Append("\"id\":").Append(JsonWire.String(node.IdText ?? node.Id.ToString(CultureInfo.InvariantCulture)));
-            sb.Append(",\"class_name\":").Append(JsonWire.String(string.IsNullOrEmpty(node.ClassName) ? "GameObject" : node.ClassName));
+            // The literals go straight into the reply (JsonWire.AppendString, and the id's digits): no string is built per value on the way.
+            sb.Append("\"id\":");
+            if (node.IdText != null) JsonWire.AppendString(sb, node.IdText);
+            else { sb.Append('"'); Whole(sb, node.Id); sb.Append('"'); }
+            sb.Append(",\"class_name\":");
+            JsonWire.AppendString(sb, string.IsNullOrEmpty(node.ClassName) ? "GameObject" : node.ClassName);
             // The key is absent when positions are not sent (the Structure levels: the box above only decided which labels are withheld) and for a node whose
             // position is unknown, never [0, 0, 0, 0]: the spec makes `bounds` optional for exactly these two cases.
             if (ctx.EmitBounds && hasBounds)
@@ -323,11 +341,12 @@ namespace Bugsee.WrapperPolicy
             if (withName || withComponents)
             {
                 sb.Append(",\"options\":{");
-                if (withName) sb.Append("\"name\":").Append(JsonWire.String(node.Name));
+                if (withName) { sb.Append("\"name\":"); JsonWire.AppendString(sb, node.Name); }
                 if (withComponents)
                 {
                     if (withName) sb.Append(',');
-                    sb.Append("\"components\":").Append(JsonWire.String(node.Components));
+                    sb.Append("\"components\":");
+                    JsonWire.AppendString(sb, node.Components);
                 }
 
                 sb.Append('}');
@@ -407,11 +426,43 @@ namespace Bugsee.WrapperPolicy
             return false;
         }
 
-        static void Number(StringBuilder sb, float value)
+        // A coordinate with at most two decimals, the invariant point and no trailing zeros ("12", "0.5", "-3.14"; never "-0"). The value
+        // is rounded as it always was (Math.Round to two places) and its digits are then written by hand: formatting it with "0.##" builds
+        // a string per number and was, with the string literals, most of the write's time (four numbers a node). The hand-written digits
+        // are the ones the format gives for every value below ten million. The walk clamps a box to one display's width or height beyond the
+        // screen on each side, so only a tree built by hand holds anything larger, and the format still writes that.
+        internal static void Number(StringBuilder sb, float value)
         {
             if (float.IsNaN(value) || float.IsInfinity(value)) value = 0f;
-            var text = Math.Round(value, 2).ToString("0.##", CultureInfo.InvariantCulture);
+            var rounded = Math.Round(value, 2);
+            var magnitude = Math.Abs(rounded);
+            if (magnitude < 1e7)
+            {
+                // `rounded` is the double nearest to a whole number of hundredths, so times 100 it is that whole number but for the last bit.
+                var hundredths = (long)Math.Round(magnitude * 100.0);
+                if (hundredths == 0) { sb.Append('0'); return; }
+                if (rounded < 0) sb.Append('-');
+                Whole(sb, hundredths / 100);
+                var fraction = (int)(hundredths % 100);
+                if (fraction == 0) return;
+                sb.Append('.').Append((char)('0' + fraction / 10));
+                if (fraction % 10 != 0) sb.Append((char)('0' + fraction % 10));
+                return;
+            }
+
+            var text = rounded.ToString("0.##", CultureInfo.InvariantCulture);
             sb.Append(text == "-0" ? "0" : text);
+        }
+
+        // The decimal digits of a whole number, as ToString(InvariantCulture) writes them, without the string.
+        internal static void Whole(StringBuilder sb, long value)
+        {
+            if (value < 0) sb.Append('-');
+            // (the magnitude as unsigned: long.MinValue has no positive counterpart)
+            var magnitude = value < 0 ? (ulong)(-(value + 1)) + 1UL : (ulong)value;
+            var place = 1UL;
+            while (magnitude / place >= 10) place *= 10;
+            for (; place != 0; place /= 10) sb.Append((char)('0' + (int)(magnitude / place % 10)));
         }
     }
 
@@ -462,6 +513,15 @@ namespace Bugsee.WrapperPolicy
         /// AU-379..381 showed 46..134 nodes and 0 or 1 scene objects. A tree that is done sooner is not affected.
         /// </summary>
         public const long TreeWithSceneDeadlineMs = 150;
+        /// <summary>
+        /// Main-thread time the tree gets when the walk is finished in one go because the app pauses (<see cref="ManagedViewCaptureEngine.Flush"/>):
+        /// the one read no frame slices, so the only one the node count used to keep short (1500 nodes: about 22 ms on a HONOR WOD-LX1, 7 ms
+        /// on an iPhone XS). With the ceiling raised it would hold the main thread until the ceiling or the tree's deadline on a big scene (97 ms
+        /// for 8000 nodes on the HONOR, measured with the sample's unsliced captures, not at a pause); this keeps the tree's part of a pause
+        /// about as long as it was on a slow phone and lets a fast one read several thousand nodes. The 3D scene read that follows the tree
+        /// in the same call is not limited by this (it has its own deadline, as before).
+        /// </summary>
+        public const double FlushTreeMs = 25;
         /// <summary>The tree gets at least this long from its first read, unless the request waited so long that <see cref="SnapshotDeadlineMs"/> comes first (see <see cref="TreeEndWithSceneMs"/>).</summary>
         public const long TreeMinWithSceneMs = 100;
 

@@ -48,6 +48,19 @@ namespace Bugsee.WrapperPolicy
 
         public int Count => _count;
 
+        /// <summary>Node slots allocated (the arrays' length): what the walk's snapshot holds in memory, whatever it filled.</summary>
+        public int Capacity => _id.Length;
+
+        /// <summary>
+        /// Managed bytes one node slot takes in the arrays on a 64-bit player: the id (8), three string references (id text, class, name: 24),
+        /// the parent and the component offset (8), three one-byte flags (3) and the box (16). The shown component names are a separate
+        /// array of references (8 bytes each, two per slot when the snapshot is sized for a big scene).
+        /// </summary>
+        public const int BytesPerSlot = 59;
+
+        /// <summary>The arrays' managed size in bytes for the slots and component references allocated now (array headers left out).</summary>
+        public long AllocatedBytes => (long)_id.Length * BytesPerSlot + (long)_components.Length * 8;
+
         /// <summary>True when any node is marked as cut short.</summary>
         public bool AnyTruncated
         {

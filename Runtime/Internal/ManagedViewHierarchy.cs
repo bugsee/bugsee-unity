@@ -125,6 +125,7 @@ namespace Bugsee.Internal
             {
                 try
                 {
+                    Engine.MaxNodes = ManagedViewDiagnostics.MaxNodesOverride; // 0 (always, outside the sample's measurement): the default ceiling
                     Engine.Submit(once, askedAt, pixelsPerNativeUnit, replyInlineIfSmall, level);
                     if (replyInlineIfSmall) _sliceFrame = Time.frameCount; // the inline slice is this frame's
                 }
@@ -315,7 +316,7 @@ namespace Bugsee.Internal
         public ManagedViewWalker(ManagedViewBudget budget)
         {
             _budget = budget;
-            var capacity = ManagedViewSnapshotSizing.Capacity(_lastNodeCount, ManagedViewBudget.DefaultMaxNodes);
+            var capacity = ManagedViewSnapshotSizing.Capacity(_lastNodeCount, budget.MaxNodes);
             _snapshot = new ManagedViewSnapshot(capacity);
             // (a small scene starts at the set's minimum, 1 KB)
             _seen = new ManagedViewIdSet(ManagedViewSnapshotSizing.PresizeSeenSet(capacity) ? capacity : 0);
@@ -326,7 +327,7 @@ namespace Bugsee.Internal
             {
                 _snapshot.Scene = new ManagedViewSceneSnapshot();
                 _feed = new ManagedViewSceneFeed<Renderer, GameObject, Transform>(
-                    ManagedViewSnapshotSizing.FeedCapacity(_lastFedCount, ManagedViewBudget.DefaultMaxNodes));
+                    ManagedViewSnapshotSizing.FeedCapacity(_lastFedCount, budget.MaxNodes));
             }
 
             if (!_lowMemoryHooked)
