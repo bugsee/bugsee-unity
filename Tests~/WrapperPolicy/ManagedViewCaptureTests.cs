@@ -615,6 +615,8 @@ namespace Bugsee.WrapperPolicy.Tests
             public double TreeEndedAt;
             /// <summary>The walk finds no camera, as the walker does at a level with the 3D scene and nothing to read: the tree keeps its whole 250 ms.</summary>
             public bool NoCamera;
+            /// <summary>What every read of the clock costs (0: the clock stands still unless a node is read).</summary>
+            public double ClockStepMs;
             public ManagedViewBudget Budget;
             public ManagedViewSnapshot Snap;
             public bool TreeCut;
@@ -684,7 +686,7 @@ namespace Bugsee.WrapperPolicy.Tests
             public BudgetRig()
             {
                 Engine = new ManagedViewCaptureEngine(
-                    () => Now, Worker.Add, (d, a) => new Rig.Disposable(), b => { Budget = b; return new Source(this); }, s => { }, () => SliceMs, Stats.Add);
+                    () => { var now = Now; Now += ClockStepMs; return now; }, Worker.Add, (d, a) => new Rig.Disposable(), b => { Budget = b; return new Source(this); }, s => { }, () => SliceMs, Stats.Add);
             }
 
             public void Ask(SceneGraphCapture level = SceneGraphCapture.Structure) =>
@@ -860,6 +862,24 @@ namespace Bugsee.WrapperPolicy.Tests
             Assert.That(cutAt, Is.GreaterThan(ManagedViewRequests.TreeWithSceneDeadlineMs).And.LessThan(ManagedViewRequests.TreeWithSceneDeadlineMs + 20),
                 "with a scene to read the tree still stops at its 150 ms");
             Assert.That(ManagedViewRequests.FlushTreeMs, Is.LessThan(ManagedViewRequests.TreeWithSceneDeadlineMs));
+        }
+
+        [Test]
+        public void TheTreesJsonIsTimedBeforeTheSceneIsBuiltAndWritten()
+        {
+            // The time that decides whether a scene block is written (the tree's JSON must be done before the scene-build deadline) is taken
+            // when the tree is written, not when the whole reply is.
+            var rig = new BudgetRig { SceneNodes = 40, SceneUnits = 5 };
+            rig.Ask(SceneGraphCapture.Scene);
+            rig.Engine.Pump();
+            Assert.That(rig.Worker.Count, Is.EqualTo(1));
+            rig.ClockStepMs = 1; // on the worker every look at the clock is a millisecond later
+            rig.RunWorker();
+            var st = rig.Stats[0];
+            Assert.That(st.Outcome, Is.EqualTo("reply"));
+            Assert.That(st.TreeWrittenMs, Is.GreaterThan(st.WorkerStartMs));
+            Assert.That(st.TreeWrittenMs, Is.LessThan(st.WorkerStartMs + st.WorkerMs), "the scene's build and write come after it");
+            Assert.That(st.TreeWrittenMs, Is.LessThan(st.TotalMs));
         }
 
         [Test]

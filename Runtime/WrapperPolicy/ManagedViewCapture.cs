@@ -34,7 +34,7 @@ namespace Bugsee.WrapperPolicy
         public double WorkerMs;
         /// <summary>From the request to the reply.</summary>
         public double TotalMs;
-        /// <summary>From the request: when the worker started on the snapshot, and when the tree's JSON was complete (before the scene is built and written; 0 when no JSON was written).</summary>
+        /// <summary>From the request: when the worker started on the snapshot, and when the tree's JSON was finished: complete, before the scene is built and written, or cut by the write deadline (see <see cref="Cut"/>); 0 when no JSON was written.</summary>
         public double WorkerStartMs, TreeWrittenMs;
         /// <summary>Node slots the snapshot's arrays held when the walk ended, and their managed size in bytes (<see cref="ManagedViewSnapshot.AllocatedBytes"/>).</summary>
         public int SnapshotCapacity;
