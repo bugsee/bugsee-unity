@@ -603,12 +603,16 @@ namespace Bugsee.WrapperPolicy.Tests
 
         // ---- the node ceiling and the pause ----
 
-        // An engine over a walk that asks the real budget for every node, as the walker does: `usPerNode` of the clock per node read.
+        // An engine over a walk that asks the real budget for every node, as the walker does: `MsPerNode` of the clock per node read.
         sealed class BudgetRig
         {
             public double Now = 1000;
             public double MsPerNode = 0.01;
             public int SceneNodes = 100000;
+            /// <summary>Above 0: the walk also reads a 3D scene of this many units after the tree (each costs <see cref="MsPerNode"/>), until the budget's scene deadline.</summary>
+            public int SceneUnits;
+            public int SceneUnitsRead;
+            public double TreeEndedAt;
             public ManagedViewBudget Budget;
             public ManagedViewSnapshot Snap;
             public bool TreeCut;
@@ -622,11 +626,15 @@ namespace Bugsee.WrapperPolicy.Tests
             {
                 readonly BudgetRig _rig;
                 int _left;
+                int _units;
+                bool _treeDone;
                 public Source(BudgetRig rig)
                 {
                     _rig = rig;
                     _left = rig.SceneNodes;
+                    _units = rig.SceneUnits;
                     rig.Snap = new ManagedViewSnapshot(4);
+                    if (rig.SceneUnits > 0) rig.Snap.Scene = new ManagedViewSceneSnapshot();
                     rig.Snap.Add(ManagedViewSnapshot.NoParent, 0, null, "UnityPlayer", null);
                     rig.Snap.SetBounds(0, 0, 0, 100, 100);
                     rig.Budget.TryTake(1);
@@ -652,7 +660,18 @@ namespace Bugsee.WrapperPolicy.Tests
                         if (sliceExpired()) return false;
                     }
 
+                    if (!_treeDone) { _treeDone = true; _rig.TreeEndedAt = _rig.Now; }
                     _rig.Snap.TreeComplete = true;
+                    // the 3D scene, as the walker reads it: one unit per step until it is done or its own deadline passes
+                    while (_units > 0)
+                    {
+                        if (_rig.Budget.SceneExpired) { _rig.Snap.Scene.Incomplete = true; break; }
+                        _units--;
+                        _rig.SceneUnitsRead++;
+                        _rig.Now += _rig.MsPerNode;
+                        if (sliceExpired()) return false;
+                    }
+
                     return true;
                 }
 
@@ -745,7 +764,64 @@ namespace Bugsee.WrapperPolicy.Tests
         }
 
         [Test]
-        public void ThePauseLimitDoesNotTouchAWalkThatFramesSlice()
+        public void APauseAtASceneLevelLimitsTheTreeAndLeavesTheSceneReadItsOwnDeadline()
+        {
+            // The tree is cut 25 ms into the pause; the scene read that follows in the same call is not shortened: a scene too big to
+            // finish runs to its 290 ms from the request, as it did before the limit existed.
+            var big = new BudgetRig { MsPerNode = 0.015, SceneUnits = 1000000 };
+            big.Ask(SceneGraphCapture.Scene);
+            big.Engine.Pump();
+            var before = big.Now;
+            big.Engine.Flush();
+            Assert.That(big.TreeCut, Is.True);
+            Assert.That(big.TreeEndedAt - before, Is.GreaterThanOrEqualTo(ManagedViewRequests.FlushTreeMs).And.LessThan(ManagedViewRequests.FlushTreeMs + 1));
+            Assert.That(big.Now - 1000, Is.GreaterThan(ManagedViewRequests.SceneReadDeadlineMs).And.LessThan(ManagedViewRequests.SceneReadDeadlineMs + 1), "the scene read ran to its own deadline");
+            Assert.That(big.Snap.Scene.Incomplete, Is.True);
+            Assert.That(big.Worker.Count, Is.EqualTo(1));
+
+            // A scene that is read quickly: the pause is the tree's 25 ms and the scene's own time.
+            var small = new BudgetRig { MsPerNode = 0.015, SceneUnits = 200 };
+            small.Ask(SceneGraphCapture.Scene);
+            small.Engine.Pump();
+            before = small.Now;
+            small.Engine.Flush();
+            Assert.That(small.TreeCut, Is.True);
+            Assert.That(small.SceneUnitsRead, Is.EqualTo(200));
+            Assert.That(small.Now - before, Is.EqualTo(ManagedViewRequests.FlushTreeMs + 200 * small.MsPerNode).Within(0.1));
+            Assert.That(small.Snap.Scene.Incomplete, Is.False);
+        }
+
+        [Test]
+        public void APauseNearTheTreesDeadlineStopsTheTreeAtTheDeadline()
+        {
+            // Some 130 ms into a capture with a scene the tree has less than 25 ms left of its 150: the pause does not extend it.
+            var rig = new BudgetRig { MsPerNode = 0.05, SceneUnits = 10 };
+            rig.Ask(SceneGraphCapture.Scene);
+            while (rig.Now - 1000 < 120) { rig.Engine.Pump(); rig.Now += 16.7 - rig.SliceMs; }
+            Assert.That(rig.Now - 1000, Is.GreaterThan(ManagedViewRequests.TreeWithSceneDeadlineMs - ManagedViewRequests.FlushTreeMs).And.LessThan(ManagedViewRequests.TreeWithSceneDeadlineMs));
+            Assert.That(rig.TreeCut, Is.False);
+            rig.Engine.Flush();
+            Assert.That(rig.TreeCut, Is.True);
+            Assert.That(rig.TreeEndedAt - 1000, Is.GreaterThan(ManagedViewRequests.TreeWithSceneDeadlineMs).And.LessThan(ManagedViewRequests.TreeWithSceneDeadlineMs + 0.2));
+        }
+
+        [Test]
+        public void APauseAfterTheTreeIsReadOnlyFinishesTheScene()
+        {
+            var rig = new BudgetRig { MsPerNode = 0.01, SceneNodes = 30, SceneUnits = 5000 };
+            rig.Ask(SceneGraphCapture.Scene);
+            rig.Engine.Pump(); // the tree (30 nodes) and the first units of the scene
+            Assert.That(rig.TreeCut, Is.False);
+            Assert.That(rig.SceneUnitsRead, Is.GreaterThan(0).And.LessThan(5000));
+            rig.Engine.Flush();
+            Assert.That(rig.TreeCut, Is.False, "a tree already read is not marked cut by a pause");
+            Assert.That(rig.Snap.AnyTruncated, Is.False);
+            Assert.That(rig.SceneUnitsRead, Is.EqualTo(5000));
+            Assert.That(rig.Worker.Count, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void AWalkThatFramesSliceStopsItsTreeAtTheSceneSplitNotAtThePauseLimit()
         {
             // Frames go on for longer than the pause's share: the tree is stopped by its own deadline, as before.
             var rig = new BudgetRig { MsPerNode = 0.05 };
@@ -772,6 +848,7 @@ namespace Bugsee.WrapperPolicy.Tests
             rig.Engine.Pump();
             rig.Now += 30; // the worker thread starts a little later
             rig.RunWorker();
+            Assert.That(rig.Stats[0].TreeWrittenMs, Is.EqualTo(rig.Stats[0].WorkerStartMs), "without a scene the tree is the whole write (the rig's clock stands still on the worker)");
             var st = rig.Stats[0];
             Assert.That(st.Outcome, Is.EqualTo("reply"));
             Assert.That(st.WorkerStartMs, Is.EqualTo(30 + 40 * rig.MsPerNode).Within(0.001));

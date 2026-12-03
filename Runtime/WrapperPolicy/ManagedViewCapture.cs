@@ -272,8 +272,10 @@ namespace Bugsee.WrapperPolicy
         /// to pump the walk. The rest of it is read now, in one go and still bounded by the walk's budget and deadline, and handed to
         /// the worker, whose thread pool keeps running while the player is paused: the tree reaches the report that caused the pause.
         /// This is the one read that is not sliced, so the tree gets at most <see cref="ManagedViewRequests.FlushTreeMs"/> of it: the node
-        /// ceiling no longer keeps it short, and a big scene must not hold the main thread at a pause for the rest of the tree's window.
+        /// ceiling no longer keeps it short, and a big tree must not hold the main thread at a pause for the rest of the tree's window.
         /// A tree stopped there is cut like one stopped by its deadline (the nodes say so, and the 3D scene read takes over from that point).
+        /// Only the tree is limited: at the levels with the 3D scene, the scene read that follows in the same call still runs until it is
+        /// done or its own deadline (<see cref="ManagedViewRequests.SceneReadDeadlineMs"/> from the request), as it did before.
         /// </summary>
         public void Flush()
         {
@@ -332,7 +334,8 @@ namespace Bugsee.WrapperPolicy
                     EmitBounds = snapshot.EmitBounds && SceneGraphCaptureOption.SendsPositions(job.Level),
                     EmitNames = snapshot.EmitNames && SceneGraphCaptureOption.SendsNames(job.Level),
                     SceneExpired = job.WriteExpired,
-                    OnTreeWritten = json => { job.TreeOnlyJson = json; job.TreeWrittenMs = _nowMs() - job.AskedAt; },
+                    // (the time first: the deadline timer may settle with the tree-only JSON the moment it is published)
+                    OnTreeWritten = json => { job.TreeWrittenMs = _nowMs() - job.AskedAt; job.TreeOnlyJson = json; },
                 };
                 if (snapshot.Scene != null)
                 {

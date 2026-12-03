@@ -37,10 +37,10 @@ namespace Bugsee.WrapperPolicy
     {
         /// <summary>
         /// The node ceiling: the most nodes one tree holds, the root and the scene nodes included. It is not what stops a tree on today's
-        /// phones (the deadline is: in its 150 ms an iPhone XS reads about 1700 to 7800 nodes of a big scene, a HONOR WOD-LX1 about 600 to
-        /// 1000), it bounds what a capture can cost where time does not: a faster phone, a scene of very cheap objects, the level without
-        /// the 3D scene (250 ms). Each node is about 1 KB of managed memory while the reply is built and 100 to 130 characters of JSON
-        /// (more with names), so the ceiling keeps one tree near 8 MB of transient heap and 1 MB of reply, the size the 3D scene block's
+        /// phones (the deadline is: in its 150 ms an iPhone XS reads about 1650 to 8000 nodes of a big scene, a HONOR WOD-LX1 about 650 to
+        /// 900), it bounds what a capture can cost where time does not: a faster phone, a scene of very cheap objects, the level without
+        /// the 3D scene (250 ms). Each node is about 1 KB of managed memory while the reply is built and 100 to 115 characters of JSON
+        /// (more with names), so the ceiling keeps one tree near 8 MB of transient heap and 0.8 to 0.9 MB of reply, the size the 3D scene block's
         /// own limits already allow (<see cref="ManagedViewSceneJson.DefaultMaxObjects"/>). Until the walk became time-sliced and the
         /// JSON moved to a worker the cap was 1500 and it was what kept the main thread's one block short; it then cut trees that had
         /// time left. Measurements: DESIGN.md, "The tree's node ceiling".
@@ -429,8 +429,8 @@ namespace Bugsee.WrapperPolicy
         // A coordinate with at most two decimals, the invariant point and no trailing zeros ("12", "0.5", "-3.14"; never "-0"). The value
         // is rounded as it always was (Math.Round to two places) and its digits are then written by hand: formatting it with "0.##" builds
         // a string per number and was, with the string literals, most of the write's time (four numbers a node). The hand-written digits
-        // are the ones the format gives for every value below ten million; a box is clamped to a display of margin, so anything above
-        // (which the format still writes) is a hand-built tree's.
+        // are the ones the format gives for every value below ten million. The walk clamps a box to one display's width or height beyond the
+        // screen on each side, so only a tree built by hand holds anything larger, and the format still writes that.
         internal static void Number(StringBuilder sb, float value)
         {
             if (float.IsNaN(value) || float.IsInfinity(value)) value = 0f;
@@ -517,8 +517,9 @@ namespace Bugsee.WrapperPolicy
         /// Main-thread time the tree gets when the walk is finished in one go because the app pauses (<see cref="ManagedViewCaptureEngine.Flush"/>):
         /// the one read no frame slices, so the only one the node count used to keep short (1500 nodes: about 22 ms on a HONOR WOD-LX1, 7 ms
         /// on an iPhone XS). With the ceiling raised it would hold the main thread until the ceiling or the tree's deadline on a big scene (97 ms
-        /// measured for 8000 nodes on the HONOR); this keeps the pause about as long as it was on a slow phone and lets a fast one read
-        /// several thousand nodes.
+        /// for 8000 nodes on the HONOR, measured with the sample's unsliced captures, not at a pause); this keeps the tree's part of a pause
+        /// about as long as it was on a slow phone and lets a fast one read several thousand nodes. The 3D scene read that follows the tree
+        /// in the same call is not limited by this (it has its own deadline, as before).
         /// </summary>
         public const double FlushTreeMs = 25;
         /// <summary>The tree gets at least this long from its first read, unless the request waited so long that <see cref="SnapshotDeadlineMs"/> comes first (see <see cref="TreeEndWithSceneMs"/>).</summary>
