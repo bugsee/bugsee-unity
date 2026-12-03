@@ -442,7 +442,9 @@ namespace Bugsee.Sample
                     if (_e2ePhase == 0 && _e2eTimer >= 5f && (Bugsee.IsLaunched || _e2eTimer >= 60f))
                     {
                         _e2ePhase = 99;
-                        StartCoroutine(VhScaleE2E.Run(_e2eScenario == "vhscaleunsliced", VhScaleE2E.ParseCounts(ReadE2EValue("bugsee_vh_counts", "BUGSEE_E2E_VH_COUNTS"))));
+                        // bugsee_vh_max_nodes / BUGSEE_E2E_VH_MAX_NODES: the tree's node ceilings to measure on each scene ("1500,0": the cap the tree had before, then the SDK's own).
+                        StartCoroutine(VhScaleE2E.Run(_e2eScenario == "vhscaleunsliced", VhScaleE2E.ParseCounts(ReadE2EValue("bugsee_vh_counts", "BUGSEE_E2E_VH_COUNTS")),
+                            VhScaleE2E.ParseCeilings(ReadE2EValue("bugsee_vh_max_nodes", "BUGSEE_E2E_VH_MAX_NODES"))));
                     }
                     break;
                 case "vhscaleupload":
@@ -452,8 +454,10 @@ namespace Bugsee.Sample
                     {
                         _e2ePhase = 99;
                         var uploadCounts = ReadE2EValue("bugsee_vh_counts", "BUGSEE_E2E_VH_COUNTS");
+                        var uploadCeilings = VhScaleE2E.ParseCeilings(ReadE2EValue("bugsee_vh_max_nodes", "BUGSEE_E2E_VH_MAX_NODES"));
                         StartCoroutine(VhScaleE2E.RunUpload(_e2eRunId, VhScaleE2E.ParseCounts(uploadCounts, VhScaleE2E.DefaultUploadCounts),
-                            double.TryParse(ReadE2EValue("bugsee_vh_slice_ms", "BUGSEE_E2E_VH_SLICE_MS"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var slice) && slice >= 0 ? slice : 1000));
+                            double.TryParse(ReadE2EValue("bugsee_vh_slice_ms", "BUGSEE_E2E_VH_SLICE_MS"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var slice) && slice >= 0 ? slice : 1000,
+                            uploadCeilings != null ? uploadCeilings[0] : 0));
                     }
                     break;
                 case "vhsecurescale":

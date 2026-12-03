@@ -169,6 +169,32 @@ namespace Bugsee.WrapperPolicy
         {
             if (s == null) return "null";
             var sb = new StringBuilder(s.Length + 2);
+            AppendString(sb, s);
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// Appends what <see cref="String"/> returns for <paramref name="s"/> (the quoted, escaped literal, or <c>null</c>) to
+        /// <paramref name="sb"/> without building it as a string of its own first: a writer that makes thousands of them (the managed view
+        /// tree: an id, a class name and a component list per node) pays for no intermediate builder and string per literal. A string with
+        /// nothing to escape (a type name, an id) is appended in one piece.
+        /// </summary>
+        public static void AppendString(StringBuilder sb, string s)
+        {
+            if (s == null) { sb.Append("null"); return; }
+            var plain = true;
+            for (var i = 0; i < s.Length; i++)
+            {
+                var c = s[i];
+                if (c < 0x20 || c == '"' || c == '\\' || char.IsSurrogate(c)) { plain = false; break; }
+            }
+
+            if (plain)
+            {
+                sb.Append('"').Append(s).Append('"');
+                return;
+            }
+
             sb.Append('"');
             for (var i = 0; i < s.Length; i++)
             {
@@ -206,7 +232,7 @@ namespace Bugsee.WrapperPolicy
                 }
             }
 
-            return sb.Append('"').ToString();
+            sb.Append('"');
         }
 
         // Typed and non-generic dictionaries are walked without reflection: IL2CPP managed stripping may remove

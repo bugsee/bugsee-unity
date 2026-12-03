@@ -600,5 +600,185 @@ namespace Bugsee.WrapperPolicy.Tests
             Assert.That(replies.Count, Is.EqualTo(1));
             Assert.That(replies[0], Is.Not.Null);
         }
+
+        // ---- the node ceiling and the pause ----
+
+        // An engine over a walk that asks the real budget for every node, as the walker does: `usPerNode` of the clock per node read.
+        sealed class BudgetRig
+        {
+            public double Now = 1000;
+            public double MsPerNode = 0.01;
+            public int SceneNodes = 100000;
+            public ManagedViewBudget Budget;
+            public ManagedViewSnapshot Snap;
+            public bool TreeCut;
+            public readonly List<Action> Worker = new List<Action>();
+            public readonly List<ManagedViewCaptureStats> Stats = new List<ManagedViewCaptureStats>();
+            public readonly List<string> Replies = new List<string>();
+            public readonly ManagedViewCaptureEngine Engine;
+            public double SliceMs = 0.8;
+
+            sealed class Source : IManagedViewSource
+            {
+                readonly BudgetRig _rig;
+                int _left;
+                public Source(BudgetRig rig)
+                {
+                    _rig = rig;
+                    _left = rig.SceneNodes;
+                    rig.Snap = new ManagedViewSnapshot(4);
+                    rig.Snap.Add(ManagedViewSnapshot.NoParent, 0, null, "UnityPlayer", null);
+                    rig.Snap.SetBounds(0, 0, 0, 100, 100);
+                    rig.Budget.TryTake(1);
+                }
+
+                public ManagedViewSnapshot Snapshot => _rig.Snap;
+
+                public bool Step(Func<bool> sliceExpired)
+                {
+                    while (_left > 0)
+                    {
+                        if (_rig.Budget.IsExhausted || !_rig.Budget.TryTakeAfterCheck(2))
+                        {
+                            _rig.Snap.SetTruncated(0);
+                            _rig.TreeCut = true;
+                            _left = 0;
+                            break;
+                        }
+
+                        _left--;
+                        _rig.Snap.Add(0, 10 + _rig.Snap.Count, null, "Node", null);
+                        _rig.Now += _rig.MsPerNode;
+                        if (sliceExpired()) return false;
+                    }
+
+                    _rig.Snap.TreeComplete = true;
+                    return true;
+                }
+
+                public void Abandon() { }
+            }
+
+            public BudgetRig()
+            {
+                Engine = new ManagedViewCaptureEngine(
+                    () => Now, Worker.Add, (d, a) => new Rig.Disposable(), b => { Budget = b; return new Source(this); }, s => { }, () => SliceMs, Stats.Add);
+            }
+
+            public void Ask(SceneGraphCapture level = SceneGraphCapture.Structure) =>
+                Engine.Submit(new ManagedViewRequests.Once(Replies.Add), Now, () => 1f, false, level);
+
+            public void RunWorker() { var w = Worker.ToArray(); Worker.Clear(); foreach (var a in w) a(); }
+        }
+
+        [Test]
+        public void TheEngineStartsAWalkWithTheCeilingAndAMeasurementCanSetAnother()
+        {
+            var rig = new BudgetRig();
+            rig.Ask();
+            Assert.That(rig.Budget.MaxNodes, Is.EqualTo(ManagedViewBudget.DefaultMaxNodes));
+            rig.Engine.Abort();
+            rig.Engine.MaxNodes = 1500;
+            rig.Ask();
+            Assert.That(rig.Budget.MaxNodes, Is.EqualTo(1500));
+            rig.Engine.Abort();
+            rig.Engine.MaxNodes = 0; // what the diagnostics override holds when no measurement runs
+            rig.Ask();
+            Assert.That(rig.Budget.MaxNodes, Is.EqualTo(ManagedViewBudget.DefaultMaxNodes));
+        }
+
+        [Test]
+        public void SlicedFramesReadPastThePreviousCapUntilTimeOrTheCeilingStopsThem()
+        {
+            // 4 us a node, 0.8 ms a frame: 200 nodes a frame. In 250 ms (15 frames of 16.7 ms) that is about 3000 nodes: time stops the tree.
+            var slow = new BudgetRig { MsPerNode = 0.004 };
+            slow.Ask();
+            for (var f = 0; f < 40 && slow.Worker.Count == 0; f++) { slow.Engine.Pump(); slow.Now += 16.7 - slow.SliceMs; }
+            Assert.That(slow.Snap.AnyTruncated, Is.True);
+            Assert.That(slow.Snap.Count, Is.GreaterThan(1500 + 2).And.LessThan(ManagedViewBudget.DefaultMaxNodes));
+            Assert.That(slow.Now - 1000, Is.GreaterThan(ManagedViewRequests.SnapshotDeadlineMs - 20).And.LessThan(ManagedViewRequests.SnapshotDeadlineMs + 20), "the tree used its window");
+
+            // 0.5 us a node: 1600 nodes a frame. The ceiling stops the tree after a few frames, long before its window ends.
+            var fast = new BudgetRig { MsPerNode = 0.0005 };
+            fast.Ask();
+            for (var f = 0; f < 40 && fast.Worker.Count == 0; f++) { fast.Engine.Pump(); fast.Now += 16.7 - fast.SliceMs; }
+            Assert.That(fast.TreeCut, Is.True);
+            Assert.That(fast.Snap.Count, Is.EqualTo(ManagedViewBudget.DefaultMaxNodes), "the root is one of the ceiling's nodes");
+            Assert.That(fast.Now - 1000, Is.LessThan(ManagedViewRequests.SnapshotDeadlineMs / 2.0));
+            fast.RunWorker();
+            Assert.That(fast.Stats[0].Truncated, Is.True);
+            Assert.That(fast.Stats[0].Nodes, Is.EqualTo(ManagedViewBudget.DefaultMaxNodes));
+            Assert.That(fast.Replies[0], Does.Contain("\"truncated\":true"));
+        }
+
+        [Test]
+        public void APauseReadsTheTreeForItsShareOfTheMainThreadAndNoLonger()
+        {
+            // A slow phone: 15 us a node. Before the ceiling was raised the pause read 1500 nodes (about 22 ms); without a limit of its own it
+            // would now read until the tree's deadline (about 16000 nodes' worth of time, or the ceiling: 120 ms of a frozen main thread).
+            var rig = new BudgetRig { MsPerNode = 0.015 };
+            rig.Ask();
+            rig.Engine.Pump();
+            var before = rig.Now;
+            var readBefore = rig.Snap.Count;
+            rig.Engine.Flush();
+            var held = rig.Now - before;
+            Assert.That(held, Is.GreaterThanOrEqualTo(ManagedViewRequests.FlushTreeMs).And.LessThan(ManagedViewRequests.FlushTreeMs + 1));
+            Assert.That(rig.TreeCut, Is.True, "the tree says it was cut");
+            Assert.That(rig.Snap.Count - readBefore, Is.GreaterThan(1500), "no fewer nodes than the pause read under the old cap");
+            Assert.That(rig.Worker.Count, Is.EqualTo(1), "the worker answers while the player is paused");
+            rig.RunWorker();
+            Assert.That(rig.Replies[0], Does.Contain("\"truncated\":true"));
+            Assert.That(rig.Stats[0].Truncated, Is.True);
+        }
+
+        [Test]
+        public void APauseStillReadsAnOrdinaryTreeWhole()
+        {
+            var rig = new BudgetRig { MsPerNode = 0.015, SceneNodes = 1000 };
+            rig.Ask();
+            rig.Engine.Flush();
+            Assert.That(rig.TreeCut, Is.False);
+            Assert.That(rig.Snap.Count, Is.EqualTo(1001));
+            rig.RunWorker();
+            Assert.That(rig.Stats[0].Truncated, Is.False);
+        }
+
+        [Test]
+        public void ThePauseLimitDoesNotTouchAWalkThatFramesSlice()
+        {
+            // Frames go on for longer than the pause's share: the tree is stopped by its own deadline, as before.
+            var rig = new BudgetRig { MsPerNode = 0.05 };
+            rig.Ask(SceneGraphCapture.Scene);
+            var cutAt = 0.0;
+            for (var frame = 0; frame < 100 && !rig.TreeCut; frame++)
+            {
+                rig.Engine.Pump();
+                cutAt = rig.Now - 1000;
+                rig.Now += 16.7 - rig.SliceMs;
+            }
+
+            Assert.That(rig.TreeCut, Is.True);
+            Assert.That(cutAt, Is.GreaterThan(ManagedViewRequests.TreeWithSceneDeadlineMs).And.LessThan(ManagedViewRequests.TreeWithSceneDeadlineMs + 20),
+                "with a scene to read the tree still stops at its 150 ms");
+            Assert.That(ManagedViewRequests.FlushTreeMs, Is.LessThan(ManagedViewRequests.TreeWithSceneDeadlineMs));
+        }
+
+        [Test]
+        public void TheWorkersTimelineIsReported()
+        {
+            var rig = new BudgetRig { SceneNodes = 40 };
+            rig.Ask();
+            rig.Engine.Pump();
+            rig.Now += 30; // the worker thread starts a little later
+            rig.RunWorker();
+            var st = rig.Stats[0];
+            Assert.That(st.Outcome, Is.EqualTo("reply"));
+            Assert.That(st.WorkerStartMs, Is.EqualTo(30 + 40 * rig.MsPerNode).Within(0.001));
+            Assert.That(st.TreeWrittenMs, Is.GreaterThanOrEqualTo(st.WorkerStartMs));
+            Assert.That(st.TotalMs, Is.GreaterThanOrEqualTo(st.TreeWrittenMs));
+            Assert.That(st.SnapshotCapacity, Is.EqualTo(64), "4 slots doubled until 41 nodes fit");
+            Assert.That(st.SnapshotBytes, Is.EqualTo(64L * ManagedViewSnapshot.BytesPerSlot + 256 * 8));
+        }
     }
 }

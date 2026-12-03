@@ -42,25 +42,38 @@ namespace Bugsee.Sample
 
         public static readonly int[] DefaultUploadCounts = { 2000, 5000, 20000 };
 
+        /// <summary>Parses the optional list of node ceilings (comma separated; 0 is the SDK's own); null or unusable gives null (the SDK's own only).</summary>
+        public static int[] ParseCeilings(string list)
+        {
+            if (string.IsNullOrEmpty(list)) return null;
+            var parsed = new List<int>();
+            foreach (var part in list.Split(','))
+                if (int.TryParse(part.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n >= 0) parsed.Add(n);
+            return parsed.Count == 0 ? null : parsed.ToArray();
+        }
+
         /// <summary>
         /// Builds a synthetic scene of N objects in front of the main camera (spread and sized so the viewer shows a picture), waits for it to stand,
         /// asks for one managed view hierarchy capture (logged as <c>[VHSCALE] upload n=..</c>) and uploads one manual report titled
         /// <c>e2e-vhscale-N-runId</c>. <paramref name="sliceMs"/> is the main-thread slice of the walk (default 1000: the whole snapshot in one frame, so the
-        /// tree reaches its node cap and the scene read gets to run; 0 keeps the SDK's 5% slices, on which a phone spends the whole window on the tree and the
-        /// scene block says <c>skipped: time_budget</c> with no objects). Logs <c>[VHSCALE] upload requested</c> per report and <c>[VHSCALE] upload done</c> at the end.
+        /// tree is read to its end, its deadline or its node ceiling and the scene read gets to run; 0 keeps the SDK's 5% slices, on which a phone spends the tree's
+        /// whole window on the tree). <paramref name="maxNodes"/> above 0 is the tree's node ceiling for these captures instead of the SDK's own (1500 is the cap
+        /// the tree had before, for a report to compare with). Logs <c>[VHSCALE] upload requested</c> per report and <c>[VHSCALE] upload done</c> at the end.
         /// </summary>
         static bool _uploadRunning;
 
-        public static IEnumerator RunUpload(string runId, int[] counts, double sliceMs = 1000)
+        public static IEnumerator RunUpload(string runId, int[] counts, double sliceMs = 1000, int maxNodes = 0)
         {
             // a second start (the Launch action resets the scenario timer while it runs) would build a second fixture on top of the first
             if (_uploadRunning) { Debug.Log("[VHSCALE] upload already running, second start ignored"); yield break; }
             _uploadRunning = true;
             var list = counts ?? DefaultUploadCounts;
             Debug.Log("[VHSCALE] upload start launched=" + Bugsee.IsLaunched + " dev=" + Debug.isDebugBuild + " unity=" + Application.unityVersion
-                + " screen=" + Screen.width + "x" + Screen.height + " counts=" + string.Join(",", list) + " sliceMs=" + sliceMs);
+                + " screen=" + Screen.width + "x" + Screen.height + " counts=" + string.Join(",", list) + " sliceMs=" + sliceMs + " maxNodes=" + maxNodes);
             ManagedViewDiagnostics.LogEveryCapture = true;
             ManagedViewDiagnostics.SliceMsOverride = sliceMs;
+            var ceilingBefore = ManagedViewDiagnostics.MaxNodesOverride;
+            if (maxNodes > 0) ManagedViewDiagnostics.MaxNodesOverride = maxNodes;
             // The scene read visits renderers in hierarchy order and spends its budget on what it meets first: the sample's own world (hidden from the
             // camera by the synthetic layer mask, so never "visible") would eat it before it reaches the synthetic objects. Switch those roots off while
             // the scenes stand (the roots with a camera or an audio listener and the harness's own stay), and restore them at the end.
@@ -101,6 +114,7 @@ namespace Bugsee.Sample
             {
                 foreach (var go in hidden) if (go != null) go.SetActive(true);
                 ManagedViewDiagnostics.SliceMsOverride = 0;
+                ManagedViewDiagnostics.MaxNodesOverride = ceilingBefore;
                 ManagedViewDiagnostics.LogEveryCapture = false;
                 RestoreCamera();
                 _uploadRunning = false;
@@ -123,12 +137,19 @@ namespace Bugsee.Sample
             return hidden;
         }
 
-        public static IEnumerator Run(bool unsliced, int[] counts = null)
+        /// <param name="ceilings">
+        /// The tree's node ceilings to measure on each scene, one after the other (<see cref="ManagedViewDiagnostics.MaxNodesOverride"/>; 0 is the
+        /// SDK's own). Null: the SDK's own only. "1500,0" compares the cap the tree had before with the ceiling it has now, on the same scene in one launch.
+        /// </param>
+        public static IEnumerator Run(bool unsliced, int[] counts = null, int[] ceilings = null)
         {
             Counts = counts ?? DefaultCounts;
+            if (ceilings == null || ceilings.Length == 0) ceilings = new[] { 0 };
+            var ceilingBefore = ManagedViewDiagnostics.MaxNodesOverride;
             Debug.Log("[VHSCALE] start launched=" + Bugsee.IsLaunched + " dev=" + Debug.isDebugBuild + " unity=" + Application.unityVersion
                 + " refresh=" + RefreshHz() + " target=" + Application.targetFrameRate + " vsync=" + QualitySettings.vSyncCount
-                + " screen=" + Screen.width + "x" + Screen.height + " runs=" + Runs + " unsliced=" + unsliced);
+                + " screen=" + Screen.width + "x" + Screen.height + " runs=" + Runs + " unsliced=" + unsliced
+                + " ceilings=" + string.Join(",", ceilings) + " defaultCeiling=" + ManagedViewBudget.DefaultMaxNodes);
             CheckProjection();
             yield return MicroCost();
             ManagedViewDiagnostics.LogEveryCapture = true;
@@ -142,54 +163,82 @@ namespace Bugsee.Sample
                     var idle = new List<float>();
                     for (var i = 0; i < IdleFrames; i++) { yield return null; idle.Add(Time.unscaledDeltaTime * 1000f); }
                     Debug.Log("[VHSCALE] n=" + n + " idle " + Percentiles(idle));
+                    // What the managed heap in use grows by over 30 frames with nothing captured and the collector off (the game's own
+                    // allocations): the capture's heapKB below is measured the same way, so this is its noise floor.
+                    var gcWasOn = SetGc(false);
+                    var idleHeap = HeapNow();
+                    for (var i = 0; i < 30; i++) yield return null;
+                    var idleHeapKb = (HeapNow() - idleHeap) / 1024.0;
+                    SetGc(gcWasOn);
+                    Debug.Log("[VHSCALE] n=" + n + " idle heap growth over 30 frames, collector off: " + F(idleHeapKb) + " KB");
 
-                    var pooled = new List<float>();
-                    var mains = new List<double>();
-                    var totals = new List<double>();
-                    for (var run = 1; run <= Runs; run++)
+                    foreach (var ceiling in ceilings)
                     {
-                        var before = ManagedViewDiagnostics.Count;
-                        var frames = new List<float>();
-                        var calledAt = Time.realtimeSinceStartup;
-                        Bugsee.CaptureViewHierarchy();
-                        var repliedAt = -1f;
-                        ManagedViewCaptureStats observed = null;
-                        while (Time.realtimeSinceStartup - calledAt < 5f)
+                        ManagedViewDiagnostics.MaxNodesOverride = ceiling;
+                        var pooled = new List<float>();
+                        var mains = new List<double>();
+                        var totals = new List<double>();
+                        for (var run = 1; run <= Runs; run++)
                         {
+                            var before = ManagedViewDiagnostics.Count;
+                            var frames = new List<float>(512);
+                            // The managed heap the capture allocates on both threads (the snapshot, the tree, the JSON and its copies): what the heap in
+                            // use grows by from the call to the frame that sees the reply, with the collector off in between so nothing is freed under the count.
+                            GC.Collect();
                             yield return null;
-                            frames.Add(Time.unscaledDeltaTime * 1000f);
-                            if (repliedAt < 0 && ManagedViewDiagnostics.Count > before)
+                            var gcOn = SetGc(false);
+                            var heapBefore = HeapNow();
+                            var heapKb = -1.0;
+                            var calledAt = Time.realtimeSinceStartup;
+                            Bugsee.CaptureViewHierarchy();
+                            var repliedAt = -1f;
+                            ManagedViewCaptureStats observed = null;
+                            while (Time.realtimeSinceStartup - calledAt < 5f)
                             {
-                                repliedAt = Time.realtimeSinceStartup;
-                                observed = ManagedViewDiagnostics.Last; // kept now: a capture the SDK starts later must not replace it
+                                yield return null;
+                                frames.Add(Time.unscaledDeltaTime * 1000f);
+                                if (repliedAt < 0 && ManagedViewDiagnostics.Count > before)
+                                {
+                                    heapKb = (HeapNow() - heapBefore) / 1024.0;
+                                    SetGc(gcOn);
+                                    repliedAt = Time.realtimeSinceStartup;
+                                    observed = ManagedViewDiagnostics.Last; // kept now: a capture the SDK starts later must not replace it
+                                }
+                                if (repliedAt >= 0 && Time.realtimeSinceStartup - repliedAt >= AfterReplySeconds) break;
                             }
-                            if (repliedAt >= 0 && Time.realtimeSinceStartup - repliedAt >= AfterReplySeconds) break;
+
+                            if (repliedAt < 0) SetGc(gcOn);
+
+                            var st = observed;
+                            if (repliedAt < 0 || st == null || ManagedViewDiagnostics.Count != before + 1)
+                            {
+                                Debug.Log("[VHSCALE] n=" + n + " ceiling=" + ceiling + " run=" + run + " NO REPLY RECORDED (or another capture intervened)");
+                            }
+                            else
+                            {
+                                Debug.Log("[VHSCALE] n=" + n + " ceiling=" + ceiling + " run=" + run + " outcome=" + st.Outcome + " nodes=" + st.Nodes + " chars=" + st.Chars
+                                    + " mainMs=" + F(st.MainMs) + " slices=" + st.Slices + " maxSliceMs=" + F(st.MaxSliceMs) + " workerMs=" + F(st.WorkerMs)
+                                    + " workerStartMs=" + F(st.WorkerStartMs) + " treeWrittenMs=" + F(st.TreeWrittenMs)
+                                    + " totalMs=" + F(st.TotalMs) + " truncated=" + st.Truncated + " cut=" + st.Cut
+                                    + " snapshotSlots=" + st.SnapshotCapacity + " snapshotKB=" + F(st.SnapshotBytes / 1024.0) + " heapKB=" + F(heapKb)
+                                    + " scene=" + st.Scene + " sceneObjects=" + st.SceneObjects + " sceneCameras=" + st.SceneCameras + " sceneChars=" + st.SceneChars
+                                    + " sceneUnits=" + st.SceneUnits + " sceneRenderers=" + st.SceneRenderers + " sceneMainMs=" + F(st.SceneMainMs) + " sceneWorkerMs=" + F(st.SceneWorkerMs) + " sceneTruncated=" + st.SceneTruncated
+                                    + " usPerNode=" + (st.Nodes > 0 ? (st.MainMs * 1000.0 / st.Nodes).ToString("F2", CultureInfo.InvariantCulture) : "n/a")
+                                    + " frames " + Percentiles(frames));
+                                mains.Add(st.MainMs);
+                                totals.Add(st.TotalMs);
+                            }
+
+                            pooled.AddRange(frames);
+                            yield return new WaitForSecondsRealtime(1.5f);
                         }
 
-                        var st = observed;
-                        if (repliedAt < 0 || st == null || ManagedViewDiagnostics.Count != before + 1)
-                        {
-                            Debug.Log("[VHSCALE] n=" + n + " run=" + run + " NO REPLY RECORDED (or another capture intervened)");
-                        }
-                        else
-                        {
-                            Debug.Log("[VHSCALE] n=" + n + " run=" + run + " outcome=" + st.Outcome + " nodes=" + st.Nodes + " chars=" + st.Chars
-                                + " mainMs=" + F(st.MainMs) + " slices=" + st.Slices + " maxSliceMs=" + F(st.MaxSliceMs) + " workerMs=" + F(st.WorkerMs)
-                                + " totalMs=" + F(st.TotalMs) + " truncated=" + st.Truncated
-                                + " scene=" + st.Scene + " sceneObjects=" + st.SceneObjects + " sceneCameras=" + st.SceneCameras + " sceneChars=" + st.SceneChars
-                                + " sceneUnits=" + st.SceneUnits + " sceneRenderers=" + st.SceneRenderers + " sceneMainMs=" + F(st.SceneMainMs) + " sceneWorkerMs=" + F(st.SceneWorkerMs) + " sceneTruncated=" + st.SceneTruncated
-                                + " usPerNode=" + (st.Nodes > 0 ? (st.MainMs * 1000.0 / st.Nodes).ToString("F2", CultureInfo.InvariantCulture) : "n/a")
-                                + " frames " + Percentiles(frames));
-                            mains.Add(st.MainMs);
-                            totals.Add(st.TotalMs);
-                        }
-
-                        pooled.AddRange(frames);
-                        yield return new WaitForSecondsRealtime(1.5f);
+                        Debug.Log("[VHSCALE] summary n=" + n + " ceiling=" + ceiling + " idle " + Percentiles(idle) + " | capture-window " + Percentiles(pooled)
+                            + " | mainMs median=" + F(Median(mains)) + " max=" + F(Max(mains)) + " | totalMs median=" + F(Median(totals)) + " max=" + F(Max(totals))
+                            + " | monoHeapKB=" + (UnityEngine.Profiling.Profiler.GetMonoHeapSizeLong() / 1024) + " monoUsedKB=" + (UnityEngine.Profiling.Profiler.GetMonoUsedSizeLong() / 1024));
                     }
 
-                    Debug.Log("[VHSCALE] summary n=" + n + " idle " + Percentiles(idle) + " | capture-window " + Percentiles(pooled)
-                        + " | mainMs median=" + F(Median(mains)) + " max=" + F(Max(mains)) + " | totalMs median=" + F(Median(totals)) + " max=" + F(Max(totals)));
+                    ManagedViewDiagnostics.MaxNodesOverride = ceilingBefore;
                     UnityEngine.Object.Destroy(root);
                     yield return null;
                     if (n <= FeedCompareMaxObjects) yield return FeedCompare(n);
@@ -198,10 +247,27 @@ namespace Bugsee.Sample
             finally
             {
                 ManagedViewDiagnostics.SliceMsOverride = 0;
+                ManagedViewDiagnostics.MaxNodesOverride = ceilingBefore;
                 ManagedViewDiagnostics.LogEveryCapture = false;
+                SetGc(true);
                 RestoreCamera();
                 Debug.Log("[VHSCALE] done");
             }
+        }
+
+        static long HeapNow() => GC.GetTotalMemory(false);
+
+        // Switches the collector on or off (a player only: the Editor does not support it) and returns whether it was on.
+        static bool SetGc(bool on)
+        {
+            var was = true;
+            try
+            {
+                was = UnityEngine.Scripting.GarbageCollector.GCMode != UnityEngine.Scripting.GarbageCollector.Mode.Disabled;
+                UnityEngine.Scripting.GarbageCollector.GCMode = on ? UnityEngine.Scripting.GarbageCollector.Mode.Enabled : UnityEngine.Scripting.GarbageCollector.Mode.Disabled;
+            }
+            catch (Exception) { }
+            return was;
         }
 
         const int FeedCompareMaxObjects = 5000;
