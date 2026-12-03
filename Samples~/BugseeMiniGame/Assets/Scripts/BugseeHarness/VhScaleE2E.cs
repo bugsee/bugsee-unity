@@ -146,6 +146,7 @@ namespace Bugsee.Sample
             Counts = counts ?? DefaultCounts;
             if (ceilings == null || ceilings.Length == 0) ceilings = new[] { 0 };
             var ceilingBefore = ManagedViewDiagnostics.MaxNodesOverride;
+            var gcModeAtStart = GcMode();
             Debug.Log("[VHSCALE] start launched=" + Bugsee.IsLaunched + " dev=" + Debug.isDebugBuild + " unity=" + Application.unityVersion
                 + " refresh=" + RefreshHz() + " target=" + Application.targetFrameRate + " vsync=" + QualitySettings.vSyncCount
                 + " screen=" + Screen.width + "x" + Screen.height + " runs=" + Runs + " unsliced=" + unsliced
@@ -165,11 +166,11 @@ namespace Bugsee.Sample
                     Debug.Log("[VHSCALE] n=" + n + " idle " + Percentiles(idle));
                     // What the managed heap in use grows by over 30 frames with nothing captured and the collector off (the game's own
                     // allocations): the capture's heapKB below is measured the same way, so this is its noise floor.
-                    var gcWasOn = SetGc(false);
+                    var gcModeIdle = GcOff();
                     var idleHeap = HeapNow();
                     for (var i = 0; i < 30; i++) yield return null;
                     var idleHeapKb = (HeapNow() - idleHeap) / 1024.0;
-                    SetGc(gcWasOn);
+                    GcRestore(gcModeIdle);
                     Debug.Log("[VHSCALE] n=" + n + " idle heap growth over 30 frames, collector off: " + F(idleHeapKb) + " KB");
 
                     foreach (var ceiling in ceilings)
@@ -186,7 +187,7 @@ namespace Bugsee.Sample
                             // use grows by from the call to the frame that sees the reply, with the collector off in between so nothing is freed under the count.
                             GC.Collect();
                             yield return null;
-                            var gcOn = SetGc(false);
+                            var gcMode = GcOff();
                             var heapBefore = HeapNow();
                             var heapKb = -1.0;
                             var calledAt = Time.realtimeSinceStartup;
@@ -200,14 +201,14 @@ namespace Bugsee.Sample
                                 if (repliedAt < 0 && ManagedViewDiagnostics.Count > before)
                                 {
                                     heapKb = (HeapNow() - heapBefore) / 1024.0;
-                                    SetGc(gcOn);
+                                    GcRestore(gcMode);
                                     repliedAt = Time.realtimeSinceStartup;
                                     observed = ManagedViewDiagnostics.Last; // kept now: a capture the SDK starts later must not replace it
                                 }
                                 if (repliedAt >= 0 && Time.realtimeSinceStartup - repliedAt >= AfterReplySeconds) break;
                             }
 
-                            if (repliedAt < 0) SetGc(gcOn);
+                            if (repliedAt < 0) GcRestore(gcMode);
 
                             var st = observed;
                             if (repliedAt < 0 || st == null || ManagedViewDiagnostics.Count != before + 1)
@@ -249,7 +250,7 @@ namespace Bugsee.Sample
                 ManagedViewDiagnostics.SliceMsOverride = 0;
                 ManagedViewDiagnostics.MaxNodesOverride = ceilingBefore;
                 ManagedViewDiagnostics.LogEveryCapture = false;
-                SetGc(true);
+                GcRestore(gcModeAtStart); // (a capture that never replied, or a scenario stopped mid-capture, left the collector off)
                 RestoreCamera();
                 Debug.Log("[VHSCALE] done");
             }
@@ -257,17 +258,25 @@ namespace Bugsee.Sample
 
         static long HeapNow() => GC.GetTotalMemory(false);
 
-        // Switches the collector on or off (a player only: the Editor does not support it) and returns whether it was on.
-        static bool SetGc(bool on)
+        // The collector's mode as it is (a player only: the Editor does not support switching it, and reads as enabled).
+        static UnityEngine.Scripting.GarbageCollector.Mode GcMode()
         {
-            var was = true;
-            try
-            {
-                was = UnityEngine.Scripting.GarbageCollector.GCMode != UnityEngine.Scripting.GarbageCollector.Mode.Disabled;
-                UnityEngine.Scripting.GarbageCollector.GCMode = on ? UnityEngine.Scripting.GarbageCollector.Mode.Enabled : UnityEngine.Scripting.GarbageCollector.Mode.Disabled;
-            }
-            catch (Exception) { }
+            try { return UnityEngine.Scripting.GarbageCollector.GCMode; }
+            catch (Exception) { return UnityEngine.Scripting.GarbageCollector.Mode.Enabled; }
+        }
+
+        // Switches the collector off and returns the mode it was in, for GcRestore.
+        static UnityEngine.Scripting.GarbageCollector.Mode GcOff()
+        {
+            var was = GcMode();
+            GcRestore(UnityEngine.Scripting.GarbageCollector.Mode.Disabled);
             return was;
+        }
+
+        static void GcRestore(UnityEngine.Scripting.GarbageCollector.Mode mode)
+        {
+            try { UnityEngine.Scripting.GarbageCollector.GCMode = mode; }
+            catch (Exception) { }
         }
 
         const int FeedCompareMaxObjects = 5000;

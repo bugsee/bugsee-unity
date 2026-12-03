@@ -613,6 +613,8 @@ namespace Bugsee.WrapperPolicy.Tests
             public int SceneUnits;
             public int SceneUnitsRead;
             public double TreeEndedAt;
+            /// <summary>The walk finds no camera, as the walker does at a level with the 3D scene and nothing to read: the tree keeps its whole 250 ms.</summary>
+            public bool NoCamera;
             public ManagedViewBudget Budget;
             public ManagedViewSnapshot Snap;
             public bool TreeCut;
@@ -637,6 +639,7 @@ namespace Bugsee.WrapperPolicy.Tests
                     if (rig.SceneUnits > 0) rig.Snap.Scene = new ManagedViewSceneSnapshot();
                     rig.Snap.Add(ManagedViewSnapshot.NoParent, 0, null, "UnityPlayer", null);
                     rig.Snap.SetBounds(0, 0, 0, 100, 100);
+                    if (rig.NoCamera) rig.Budget.KeepWholeTreeWindow();
                     rig.Budget.TryTake(1);
                 }
 
@@ -789,6 +792,25 @@ namespace Bugsee.WrapperPolicy.Tests
             Assert.That(small.SceneUnitsRead, Is.EqualTo(200));
             Assert.That(small.Now - before, Is.EqualTo(ManagedViewRequests.FlushTreeMs + 200 * small.MsPerNode).Within(0.1));
             Assert.That(small.Snap.Scene.Incomplete, Is.False);
+        }
+
+        [Test]
+        public void APauseLimitsTheTreeThatKeptItsWholeWindowToo()
+        {
+            // A level with the 3D scene and no camera: the tree's deadline is the whole window's (250 ms), a different clock check from the
+            // one the scene split uses. Sliced, it reads past 150 ms; at a pause it gets the same 25 ms.
+            var sliced = new BudgetRig { MsPerNode = 0.05, NoCamera = true };
+            sliced.Ask(SceneGraphCapture.Scene);
+            while (sliced.Now - 1000 < 180) { sliced.Engine.Pump(); sliced.Now += 16.7 - sliced.SliceMs; }
+            Assert.That(sliced.TreeCut, Is.False, "no scene to leave time for: the tree is still reading after 150 ms");
+
+            var rig = new BudgetRig { MsPerNode = 0.015, NoCamera = true };
+            rig.Ask(SceneGraphCapture.Scene);
+            rig.Engine.Pump();
+            var before = rig.Now;
+            rig.Engine.Flush();
+            Assert.That(rig.TreeCut, Is.True);
+            Assert.That(rig.Now - before, Is.GreaterThanOrEqualTo(ManagedViewRequests.FlushTreeMs).And.LessThan(ManagedViewRequests.FlushTreeMs + 1));
         }
 
         [Test]
