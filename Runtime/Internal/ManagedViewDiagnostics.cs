@@ -22,9 +22,6 @@ namespace Bugsee.Internal
         /// <summary>When above 0, the tree's node ceiling instead of <see cref="ManagedViewBudget.DefaultMaxNodes"/> (the sample measures what a ceiling costs; 1500 is the cap the tree had before).</summary>
         public static int MaxNodesOverride;
 
-        /// <summary>When above 0, the main-thread ms a pause gives the walk instead of <see cref="ManagedViewRequests.FlushTreeMs"/> (a measurement that times a pause with another share; 0, the default, keeps the SDK's own).</summary>
-        public static double FlushTreeMsOverride;
-
         /// <summary>Main thread: true while a capture is running (requested and not yet replied).</summary>
         public static bool IsCapturing => ManagedViewHierarchy.IsBusy;
 

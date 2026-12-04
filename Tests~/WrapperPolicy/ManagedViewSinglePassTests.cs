@@ -529,7 +529,7 @@ namespace Bugsee.WrapperPolicy.Tests
                 var f = stack[top];
                 if (f.Owner != null && f.Owner.Destroyed)
                 {
-                    if (!deferredRoot.Contains(f.Owner) || f.Next > 0) snapshot.SetTruncated(f.Node);
+                    if (f.Next > 0) snapshot.SetTruncated(f.Node);
                     stack.RemoveAt(top);
                     continue;
                 }

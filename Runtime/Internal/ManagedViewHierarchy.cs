@@ -158,7 +158,6 @@ namespace Bugsee.Internal
                 {
                     Engine.MaxNodes = ManagedViewDiagnostics.MaxNodesOverride; // 0 (always, outside the sample's measurement): the default ceiling
                     Engine.CheckWriter = ManagedViewDiagnostics.CheckWriter;   // false (always, outside the sample's measurement)
-                    Engine.FlushTreeMs = ManagedViewDiagnostics.FlushTreeMsOverride; // 0 (always, outside the sample's measurement): a pause's own share
                     Engine.Submit(once, askedAt, pixelsPerNativeUnit, replyInlineIfSmall, level);
                     if (replyInlineIfSmall) _sliceFrame = Time.frameCount; // the inline slice is this frame's
                 }
@@ -322,7 +321,6 @@ namespace Bugsee.Internal
             public CanvasContext Canvas;
             public int Count;             // children it had when last looked at: fewer now means an earlier sibling went away and the indexes shifted
             public int Slice;             // the slice Count was read in: nothing changes the scene inside a slice, so it is read once per slice
-            public bool Root;             // a root object's frame that waited for every root object to be listed (DeferRoot)
         }
 
         // Node count of the previous capture: the next snapshot and seen-set start at that size (ManagedViewSnapshotSizing).
@@ -491,9 +489,10 @@ namespace Bugsee.Internal
                         }
                         catch (Exception)
                         {
-                            // Destroyed under the walk, a missing script: this object's remaining children are lost, not the tree.
+                            // Destroyed under the walk, a missing script: this object's remaining children are lost, not the tree, and its node says so.
                             more = false;
                             _stepRead = true;
+                            _snapshot.SetTruncated(_stack[_sp - 1].Node);
                         }
 
                         if (!more)
@@ -564,7 +563,6 @@ namespace Bugsee.Internal
         {
             var frame = _stack[--_sp];
             _stack[_sp] = default;
-            frame.Root = true;
             int size;
             try { size = frame.Transform.hierarchyCount; }
             catch (Exception) { size = int.MaxValue; } // (unknown: after the others)
@@ -626,9 +624,10 @@ namespace Bugsee.Internal
                 // The first look at this transform in this slice: frames went by since the last one, so it may be gone or have lost children.
                 // Inside a slice the walk only reads and no other code runs, so what is read here holds until the slice ends: the child count
                 // is not asked again for every child.
-                // Destroyed between slices: its other children are lost, and the node says so. A root object destroyed before the walk went into
-                // it took its whole subtree with it: nothing that still exists is left out, so the tree is not marked cut for it.
-                if (f.Transform == null) { if (!f.Root || f.Next > 0) _snapshot.SetTruncated(node); _stepRead = true; return false; }
+                // Destroyed between slices: its other children are lost, and the node says so. An object destroyed before the walk read any of its
+                // children (a root object's that waited for its turn, most often) took its whole subtree with it: nothing that still exists is left
+                // out, so the tree is not marked cut for it.
+                if (f.Transform == null) { if (f.Next > 0) _snapshot.SetTruncated(node); _stepRead = true; return false; }
                 var childCount = f.Transform.childCount;
                 // A child went away: when the walk had already read some children, the next one is not at the index it holds and one is skipped.
                 // (A frame not started yet, a root object's that waited for its turn, reads all that are left.)
@@ -685,7 +684,7 @@ namespace Bugsee.Internal
             }
             catch (Exception)
             {
-                return false;
+                return true; // left out (neither in the tree nor in the scene): the caller marks itself truncated
             }
 
             // The 3D scene: this node's object, in this visit (so its box is under the node's id; a node the walk does not reach has neither).
@@ -716,7 +715,8 @@ namespace Bugsee.Internal
             }
             catch (Exception)
             {
-                // Keep what this object has; its siblings are read by the caller.
+                // Keep what this object has (its children may not be read: the node says so); its siblings are read by the caller.
+                _snapshot.SetTruncated(node);
             }
 
             return false;

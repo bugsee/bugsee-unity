@@ -423,7 +423,7 @@ namespace Bugsee.WrapperPolicy.Tests
 
             var visit = Method(source, "bool Visit(GameObject go, Transform transform, int depth, CanvasContext canvas, int parent)");
             var added = visit.IndexOf("node = _snapshot.Add(parent, id, null, className, name);", StringComparison.Ordinal);
-            var failed = visit.IndexOf("return false;", added, StringComparison.Ordinal);
+            var failed = visit.IndexOf("return true; // left out", added, StringComparison.Ordinal);
             var scene = visit.IndexOf("ReadSceneObject(go, node, own, renderer, rendererType);", StringComparison.Ordinal);
             Assert.That(added, Is.GreaterThan(0));
             Assert.That(failed, Is.GreaterThan(added).And.LessThan(scene), "a node whose read threw returns before its scene object is read");
@@ -477,9 +477,14 @@ namespace Bugsee.WrapperPolicy.Tests
             Assert.That(cutBranch, Does.Not.Contain(".Transform"), "nothing of Unity is asked once the walk is cut");
             // A child that went away between slices shifts the indexes: the frame's node says one was skipped.
             Assert.That(stepFrame, Does.Contain("if (childCount < f.Count && f.Next > 0) _snapshot.SetTruncated(node);"), "only when children were read already: a frame not started reads all that are left");
-            // A root object destroyed while it waited took its subtree with it: its frame is dropped without marking the tree cut.
-            Assert.That(deferRoot, Does.Contain("frame.Root = true;"));
-            Assert.That(stepFrame, Does.Contain("if (f.Transform == null) { if (!f.Root || f.Next > 0) _snapshot.SetTruncated(node); _stepRead = true; return false; }"));
+            // An object destroyed before the walk read any of its children (a root object's that waited) took its subtree with it: its frame is
+            // dropped without marking the tree cut; one destroyed after the walk started its children marks its node.
+            Assert.That(stepFrame, Does.Contain("if (f.Transform == null) { if (f.Next > 0) _snapshot.SetTruncated(node); _stepRead = true; return false; }"));
+            // A read that throws leaves something out, and a node says so.
+            Assert.That(Method(source, "public bool Step(Func<bool> sliceExpired)"), Does.Contain("_snapshot.SetTruncated(_stack[_sp - 1].Node);"));
+            var visitThrows = Method(source, "bool Visit(GameObject go, Transform transform, int depth, CanvasContext canvas, int parent)");
+            Assert.That(visitThrows, Does.Contain("return true; // left out"));
+            Assert.That(visitThrows, Does.Contain("_snapshot.SetTruncated(node);"));
             // The stack, the waiting frames and the order are used again by the next walk (no allocation per root object per capture), within a bound.
             var finish = Method(source, "void Finish()");
             Assert.That(finish, Does.Contain("if (_stack.Length <= KeptFrames) _spareStack = _stack;"));
