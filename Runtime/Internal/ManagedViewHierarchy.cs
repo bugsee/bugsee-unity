@@ -121,7 +121,7 @@ namespace Bugsee.Internal
             return Math.Max(MinSliceMs, Math.Min(_frameMs, MaxFrameMsForSlice) * ManagedViewRequests.FrameShare);
         }
 
-        const double MinSliceMs = 0.1;
+        const double MinSliceMs = ManagedViewSliceShare.MinBaseSliceMs;
         const double MaxFrameMsForSlice = 100; // a 10 fps game gets at most a 5 ms slice (10 ms when the walk needs the 10%)
         static double _frameMs;
 
@@ -380,7 +380,7 @@ namespace Bugsee.Internal
             get
             {
                 var listing = _sp > 0 && _stack[_sp - 1].Roots != null ? _stack[_sp - 1].Roots.Length - _stack[_sp - 1].Next : 0;
-                return _progress.Left(_snapshot.Count, listing, _budget.MaxNodes, _finished || _treeDone || _cut);
+                return _progress.Left(_snapshot.Count, listing, _budget.MaxNodes, _finished || _treeDone || _cut, _sp == 0);
             }
         }
 

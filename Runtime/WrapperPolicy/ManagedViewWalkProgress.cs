@@ -9,7 +9,8 @@ namespace Bugsee.WrapperPolicy
     /// it: an inactive object or one below the depth limit is credited with its whole hierarchy where the walk skips it (it costs the
     /// walk next to nothing, and counting it as work still to do would ask for a bigger share than the walk needs: an object pool of
     /// thousands of inactive objects), and whatever else a subtree did not give as nodes (read already, destroyed, a read that threw) is
-    /// credited when the subtree ends. Pure, main thread, nothing allocated; the walker calls it per root object and per skipped object.
+    /// credited when the subtree ends. An inactive object met twice (a sibling inserted ahead of it between slices) is credited twice, which
+    /// can only make the walk look further along and lower the share, never raise it. Pure, main thread, nothing allocated; the walker calls it per root object and per skipped object.
     /// </summary>
     public sealed class ManagedViewWalkProgress
     {
@@ -89,12 +90,15 @@ namespace Bugsee.WrapperPolicy
         /// Units still to go: the waiting subtrees, the rest of the one being read, and <paramref name="rootsNotListed"/> (the root objects
         /// of the scene being listed that the walk has not reached: one unit each, a lower bound until they are listed), but no more nodes
         /// than <paramref name="maxNodes"/> allows. 0 once the walk is over or cut; negative when a size could not be read.
+        /// <paramref name="subtreeOver"/>: the subtree being read has been left (the walk's stack is empty, the next one not started yet), so
+        /// what it did not give is not work still to do (it is credited when the next one starts).
         /// </summary>
-        public long Left(int nodeCount, int rootsNotListed, int maxNodes, bool over)
+        public long Left(int nodeCount, int rootsNotListed, int maxNodes, bool over, bool subtreeOver = false)
         {
             if (over) return 0;
             if (_unknown) return -1;
-            var left = _waiting + Math.Max(0, _subtreeUnits - (nodeCount - _subtreeStart) - _subtreePassed) + Math.Max(0, rootsNotListed);
+            var rest = subtreeOver ? 0 : Math.Max(0, _subtreeUnits - (nodeCount - _subtreeStart) - _subtreePassed);
+            var left = _waiting + rest + Math.Max(0, rootsNotListed);
             return Math.Min(left, Math.Max(0, maxNodes - nodeCount));
         }
     }

@@ -275,7 +275,7 @@ namespace Bugsee.WrapperPolicy
             var baseSlice = _sliceMs();
             var progress = job.Progress;
             var share = ManagedViewSliceShare.Base;
-            if (progress != null && !inlineSmall)
+            if (progress != null && !inlineSmall && baseSlice > ManagedViewSliceShare.MinBaseSliceMs)
                 share = job.Share.Share(progress.UnitsLeft, job.AskedAt + walkEnd - started, baseSlice / ManagedViewSliceShare.Base);
             job.SliceLimit = started + ManagedViewSliceShare.SliceMs(baseSlice, share);
             if (share > job.MaxShare) job.MaxShare = share;

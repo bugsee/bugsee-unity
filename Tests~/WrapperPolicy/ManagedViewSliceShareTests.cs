@@ -231,6 +231,21 @@ namespace Bugsee.WrapperPolicy.Tests
         }
 
         [Test]
+        public void ASubtreeThatWasLeftIsNotWorkStillToDo()
+        {
+            // A root subtree ended with children it never gave as nodes (read already, destroyed): until the next one starts, what it did not
+            // give is not left to do (a slice ending right there would otherwise work out the next share from too many units).
+            var p = new ManagedViewWalkProgress();
+            var a = p.RootDeferred(101);
+            var b = p.RootDeferred(201);
+            p.SubtreeStarted(a, 3);
+            Assert.That(p.Left(3 + 90, 0, 8000, false), Is.EqualTo(10 + 200));
+            Assert.That(p.Left(3 + 90, 0, 8000, false, subtreeOver: true), Is.EqualTo(200));
+            p.SubtreeStarted(b, 93);
+            Assert.That(p.Left(93, 0, 8000, false), Is.EqualTo(200));
+        }
+
+        [Test]
         public void AWalkThatWasCutIsNotCreditedWithWhatItDidNotRead()
         {
             var p = new ManagedViewWalkProgress();

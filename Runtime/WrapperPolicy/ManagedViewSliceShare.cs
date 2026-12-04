@@ -10,8 +10,8 @@ namespace Bugsee.WrapperPolicy
     public interface IManagedViewProgress
     {
         /// <summary>
-        /// Units of the walk done so far: nodes read, plus the transforms of a finished root subtree that gave no node (inactive, below
-        /// the depth limit, read already). Only ever grows.
+        /// Units of the walk done so far: nodes read, plus transforms that gave no node: an inactive or too deep object's whole hierarchy where
+        /// the walk skips it, and what a root subtree did not give otherwise (read already, destroyed, a read that threw) when it ends. Only ever grows.
         /// </summary>
         long UnitsDone { get; }
 
@@ -45,6 +45,12 @@ namespace Bugsee.WrapperPolicy
 
         /// <summary>The most a slice may take, whatever the walk needs. A constant, not an option.</summary>
         public const double Cap = 0.10;
+
+        /// <summary>
+        /// The shortest base slice the Unity side gives (frames under 2 ms are treated as 2 ms long). At this floor the real frame is not
+        /// known, so the engine does not raise the share: 10% of a 2 ms frame could be 20% of a 1 ms one.
+        /// </summary>
+        public const double MinBaseSliceMs = 0.1;
 
         /// <summary>Measured slices (not counting the first) needed before the share may rise above <see cref="Base"/>.</summary>
         public const int MinSamples = 2;
