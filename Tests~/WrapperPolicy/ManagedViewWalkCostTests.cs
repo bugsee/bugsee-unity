@@ -469,6 +469,16 @@ namespace Bugsee.WrapperPolicy.Tests
                 "sorted, then pushed from the biggest down: the smallest is on top of the stack and read first");
             Assert.That(push, Does.Contain("Push(_deferred[k]);"));
             Assert.That(push, Does.Contain("_rootOrder.Clear();"));
+            // A root object destroyed while it waited took its subtree with it: its frame is dropped without marking the tree cut.
+            Assert.That(deferRoot, Does.Contain("frame.Root = true;"));
+            Assert.That(stepFrame, Does.Contain("if (f.Transform == null) { if (!f.Root || f.Next > 0) _snapshot.SetTruncated(node); return false; }"));
+            // The stack, the waiting frames and the order are used again by the next walk (no allocation per root object per capture), within a bound.
+            var finish = Method(source, "void Finish()");
+            Assert.That(finish, Does.Contain("if (_stack.Length <= KeptFrames) _spareStack = _stack;"));
+            Assert.That(finish, Does.Contain("if (_deferred.Length <= KeptFrames) _spareDeferred = _deferred;"));
+            Assert.That(finish, Does.Contain("if (_rootOrder.Capacity <= KeptFrames) _spareOrder = _rootOrder;"));
+            Assert.That(finish.IndexOf("Array.Clear(_stack", StringComparison.Ordinal), Is.LessThan(finish.IndexOf("_spareStack = _stack", StringComparison.Ordinal)), "emptied before it is kept");
+            Assert.That(Method(source, "static void DropTypeCaches()"), Does.Contain("_spareStack = _spareDeferred = null;"), "and let go of on Application.lowMemory");
         }
 
         [Test]

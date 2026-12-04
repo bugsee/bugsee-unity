@@ -29,6 +29,9 @@ namespace Bugsee.WrapperPolicy
         /// <summary>Subtrees added since the last <see cref="Clear"/>.</summary>
         public int Count => _count;
 
+        /// <summary>Subtrees it has room for before its array grows.</summary>
+        public int Capacity => _keys.Length;
+
         /// <summary>
         /// Adds a subtree of <paramref name="size"/> transforms and returns its index (0, 1, 2, ... in the order of the calls), the position
         /// the caller keeps it at. A size below 1 counts as 1 (a root object is one transform at least); an unknown size is passed as

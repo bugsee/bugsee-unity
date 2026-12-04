@@ -451,11 +451,11 @@ namespace Bugsee.Sample
                     break;
                 case "vhscalepause":
                     // Times what a pause of the player does to a running capture (the one read no frame slices): for each N of bugsee_vh_counts
-                    // (default 1,5000: the sample's own world with one synthetic object, then 5000) the rest of the walk is read at once, as on a pause.
+                    // (default 0,5000: the sample's own world as it stands, then 5000 synthetic objects) the rest of the walk is read at once, as on a pause.
                     if (_e2ePhase == 0 && _e2eTimer >= 5f && (Bugsee.IsLaunched || _e2eTimer >= 60f))
                     {
                         _e2ePhase = 99;
-                        StartCoroutine(VhScaleE2E.RunPause(VhScaleE2E.ParseCounts(ReadE2EValue("bugsee_vh_counts", "BUGSEE_E2E_VH_COUNTS"), new[] { 1, 5000 })));
+                        StartCoroutine(VhScaleE2E.RunPause(VhScaleE2E.ParseCounts(ReadE2EValue("bugsee_vh_counts", "BUGSEE_E2E_VH_COUNTS"), new[] { 0, 5000 })));
                     }
                     break;
                 case "vhscaleupload":

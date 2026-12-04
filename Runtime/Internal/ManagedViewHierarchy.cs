@@ -322,6 +322,7 @@ namespace Bugsee.Internal
             public CanvasContext Canvas;
             public int Count;             // children it had when last looked at: fewer now means an earlier sibling went away and the indexes shifted
             public int Slice;             // the slice Count was read in: nothing changes the scene inside a slice, so it is read once per slice
+            public bool Root;             // a root object's frame that waited for every root object to be listed (DeferRoot)
         }
 
         // Node count of the previous capture: the next snapshot and seen-set start at that size (ManagedViewSnapshotSizing).
@@ -342,11 +343,16 @@ namespace Bugsee.Internal
         bool _cut;                               // the budget stopped the walk (node count or deadline): it is unwinding
         bool _stepRead;                          // the tree step in hand called into Unity before it found nothing left to read
         int _slice;                              // counts Step calls: what a frame read of its transform in this slice still holds
-        Frame[] _stack = new Frame[32];
+        Frame[] _stack;
         int _sp;
         // The subtrees of the root objects, waiting until every root object of every scene has its node; then pushed, the smallest on top.
-        Frame[] _deferred = new Frame[16];
-        readonly ManagedViewRootOrder _rootOrder = new ManagedViewRootOrder();
+        Frame[] _deferred;
+        readonly ManagedViewRootOrder _rootOrder;
+        // The three above, emptied, kept for the next walk (main thread; a walk takes them when it starts and gives them back when it ends, so a
+        // walk that outlives another never shares them). Kept only up to KeptFrames each, and dropped on Application.lowMemory.
+        static Frame[] _spareStack, _spareDeferred;
+        static ManagedViewRootOrder _spareOrder;
+        const int KeptFrames = 1024;
         int _sceneIndex;
         int _root;
         bool _finished;
@@ -357,6 +363,11 @@ namespace Bugsee.Internal
         public ManagedViewWalker(ManagedViewBudget budget)
         {
             _budget = budget;
+            _stack = _spareStack ?? new Frame[32];
+            _deferred = _spareDeferred ?? new Frame[16];
+            _rootOrder = _spareOrder ?? new ManagedViewRootOrder();
+            _spareStack = _spareDeferred = null;
+            _spareOrder = null;
             var capacity = ManagedViewSnapshotSizing.Capacity(_lastNodeCount, budget.MaxNodes);
             _snapshot = ManagedViewHierarchy.Buffers.RentSnapshot(capacity); // (empty: a kept one was cleared when its reply was written)
             // (a small scene starts at the set's minimum, 1 KB)
@@ -408,6 +419,8 @@ namespace Bugsee.Internal
         {
             Types.Clear();
             RendererKinds.Clear();
+            _spareStack = _spareDeferred = null;
+            _spareOrder = null;
         }
 
         static void OnSceneLoaded(Scene scene, LoadSceneMode mode) => ManagedViewHierarchy.NoteSceneChange();
@@ -421,6 +434,7 @@ namespace Bugsee.Internal
             {
                 scene.Incomplete = true;
                 if (scene.ObjectCount == 0 && scene.Skipped == null) scene.Skipped = ManagedViewSceneSnapshot.SkippedTimeBudget;
+                scene.ReadUnits = _snapshot.Count;
             }
 
             Finish();
@@ -437,6 +451,9 @@ namespace Bugsee.Internal
             _sp = 0;
             Array.Clear(_deferred, 0, _deferred.Length); // (the walk is over: the transforms it listed are not held until the next capture)
             _rootOrder.Clear();
+            if (_stack.Length <= KeptFrames) _spareStack = _stack;
+            if (_deferred.Length <= KeptFrames) _spareDeferred = _deferred;
+            if (_rootOrder.Capacity <= KeptFrames) _spareOrder = _rootOrder;
         }
 
         public bool Step(Func<bool> sliceExpired)
@@ -545,6 +562,7 @@ namespace Bugsee.Internal
         {
             var frame = _stack[--_sp];
             _stack[_sp] = default;
+            frame.Root = true;
             int size;
             try { size = frame.Transform.hierarchyCount; }
             catch (Exception) { size = int.MaxValue; } // (unknown: after the others)
@@ -598,7 +616,9 @@ namespace Bugsee.Internal
                 // The first look at this transform in this slice: frames went by since the last one, so it may be gone or have lost children.
                 // Inside a slice the walk only reads and no other code runs, so what is read here holds until the slice ends: the child count
                 // is not asked again for every child.
-                if (f.Transform == null) { _snapshot.SetTruncated(node); return false; } // destroyed between slices: its other children are lost
+                // Destroyed between slices: its other children are lost, and the node says so. A root object destroyed before the walk went into
+                // it took its whole subtree with it: nothing that still exists is left out, so the tree is not marked cut for it.
+                if (f.Transform == null) { if (!f.Root || f.Next > 0) _snapshot.SetTruncated(node); return false; }
                 var childCount = f.Transform.childCount;
                 f.Count = childCount;
                 f.Slice = _slice;

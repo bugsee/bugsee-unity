@@ -32,14 +32,17 @@ namespace Bugsee.Sample
         const int IdleFrames = 300;
         const float AfterReplySeconds = 0.3f;
 
-        /// <summary>Parses the optional object-count list (comma separated, e.g. "1000,5000"); null or unusable gives the default 500, 1500, 5000, 20000.</summary>
+        /// <summary>
+        /// Parses the optional object-count list (comma separated, e.g. "1000,5000"); null or unusable gives the default 500, 1500, 5000, 20000.
+        /// 0 (<c>vhscale</c>, <c>vhscaleunsliced</c>, <c>vhscalepause</c>) is the sample's own world as it stands: no synthetic object, the camera untouched.
+        /// </summary>
         public static int[] ParseCounts(string list, int[] fallback = null)
         {
             fallback = fallback ?? DefaultCounts;
             if (string.IsNullOrEmpty(list)) return fallback;
             var parsed = new List<int>();
             foreach (var part in list.Split(','))
-                if (int.TryParse(part.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n > 0) parsed.Add(n);
+                if (int.TryParse(part.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n >= 0) parsed.Add(n);
             return parsed.Count == 0 ? fallback : parsed.ToArray();
         }
 
@@ -85,6 +88,7 @@ namespace Bugsee.Sample
             {
                 foreach (var n in list)
                 {
+                    if (n <= 0) continue; // (a report of the sample's own world is any manual report)
                     var root = Build(n, true);
                     yield return new WaitForSecondsRealtime(4f);
                     // settled: 60 frames in a row under 40 ms (the scene's creation and its GC spikes are over), at most 20 s
@@ -172,7 +176,7 @@ namespace Bugsee.Sample
             {
                 foreach (var n in Counts)
                 {
-                    var root = Build(n);
+                    var root = n > 0 ? Build(n) : null; // (0: the sample's own world, the camera as the game set it)
                     yield return new WaitForSecondsRealtime(3f);
                     var idle = new List<float>();
                     for (var i = 0; i < IdleFrames; i++) { yield return null; idle.Add(Time.unscaledDeltaTime * 1000f); }
@@ -266,7 +270,7 @@ namespace Bugsee.Sample
                     }
 
                     ManagedViewDiagnostics.MaxNodesOverride = ceilingBefore;
-                    UnityEngine.Object.Destroy(root);
+                    if (root != null) UnityEngine.Object.Destroy(root);
                     yield return null;
                 }
             }
@@ -337,14 +341,14 @@ namespace Bugsee.Sample
         /// <summary>
         /// <c>vhscalepause</c>: times the one read of the managed view hierarchy that no frame slices, the one a pause of the player makes
         /// (MainThreadDispatcher.OnApplicationPause: the rest of the walk is read at once). For each N (the synthetic objects on top of the sample's
-        /// own world) it asks for a capture <c>Runs</c> times and, in the first frame the capture runs, does what the pause does without pausing
+        /// own world; 0: that world alone, the camera untouched) it asks for a capture <c>Runs</c> times and, in the first frame the capture runs, does what the pause does without pausing
         /// the player (<see cref="ManagedViewDiagnostics.FlushAsOnPause"/>: the same read on the same thread; works on every platform), timing that
         /// call. Logs <c>[VHSCALE] pause n=.. run=..</c> per capture (callMs: the whole unsliced read) with the reply's tree nodes, scene objects and
         /// scene objects without a node, and a <c>[VHSCALE] pause summary</c> per N.
         /// </summary>
         public static IEnumerator RunPause(int[] counts)
         {
-            if (counts == null || counts.Length == 0) counts = new[] { 1, 5000 };
+            if (counts == null || counts.Length == 0) counts = new[] { 0, 5000 };
             Debug.Log("[VHSCALE] pause start launched=" + Bugsee.IsLaunched + " dev=" + Debug.isDebugBuild + " unity=" + Application.unityVersion
                 + " screen=" + Screen.width + "x" + Screen.height + " counts=" + string.Join(",", counts) + " runs=" + Runs + " flushTreeMs=" + F(ManagedViewRequests.FlushTreeMs));
             ManagedViewDiagnostics.LogEveryCapture = true;
@@ -354,7 +358,7 @@ namespace Bugsee.Sample
             {
                 foreach (var n in counts)
                 {
-                    root = Build(n);
+                    root = n > 0 ? Build(n) : null;
                     yield return new WaitForSecondsRealtime(4f);
                     var calls = new List<double>();
                     var totals = new List<double>();
@@ -392,7 +396,7 @@ namespace Bugsee.Sample
 
                     Debug.Log("[VHSCALE] pause summary n=" + n + " callMs median=" + F(Median(calls)) + " max=" + F(Max(calls))
                         + " | totalMs median=" + F(Median(totals)) + " max=" + F(Max(totals)));
-                    UnityEngine.Object.Destroy(root);
+                    if (root != null) UnityEngine.Object.Destroy(root);
                     root = null;
                     yield return null;
                 }
