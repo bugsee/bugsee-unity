@@ -87,8 +87,10 @@ namespace Bugsee.WrapperPolicy
         /// <summary>
         /// The share of the frame the next slice may take, in [<see cref="Base"/>, <see cref="Cap"/>]: the time the rest of the walk is
         /// estimated to need (<paramref name="unitsLeft"/> times the measured cost of a unit), spread over the whole frames left before the
-        /// walk's deadline (<paramref name="msLeft"/> over <paramref name="frameMs"/>, rounded down and at least one: the frame that would
-        /// end on the deadline is left as a margin). <see cref="Base"/> while too few slices were measured, when the units left are
+        /// walk's deadline (<paramref name="msLeft"/> over <paramref name="frameMs"/>, rounded down and at least one). The engine
+        /// asks before the slice of this frame runs and lets a slice run on the frame that reaches the deadline, so about two of the slices
+        /// still to come are not counted: a margin against slow frames and a cost that grows, which gives a walk just above the base a
+        /// little more than it strictly needs (never more than the cap). <see cref="Base"/> while too few slices were measured, when the units left are
         /// unknown (negative) or none, or the frame time is unknown.
         /// </summary>
         public double Share(long unitsLeft, double msLeft, double frameMs)
