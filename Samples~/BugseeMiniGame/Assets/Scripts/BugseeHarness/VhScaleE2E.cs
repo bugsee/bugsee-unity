@@ -382,6 +382,8 @@ namespace Bugsee.Sample
                         ManagedViewDiagnostics.FlushAsOnPause();
                         sw.Stop();
                         var callMs = sw.Elapsed.TotalMilliseconds;
+                        // (a walk that had already been handed to the worker reads nothing at the pause: such a run is not a pause timing)
+                        var flushed = callMs >= 0.5;
                         var started = Time.realtimeSinceStartup;
                         while (ManagedViewDiagnostics.Count == before && Time.realtimeSinceStartup - started < 5f) yield return null;
                         var st = ManagedViewDiagnostics.Count == before + 1 ? ManagedViewDiagnostics.Last : null;
@@ -396,9 +398,12 @@ namespace Bugsee.Sample
                                 + " mainMs=" + F(st.MainMs) + " slices=" + st.Slices + " maxSliceMs=" + F(st.MaxSliceMs) + " sceneMainMs=" + F(st.SceneMainMs)
                                 + " handOffMs=" + F(st.HandOffMs) + " totalMs=" + F(st.TotalMs) + " truncated=" + st.Truncated + " scene=" + st.Scene
                                 + " sceneObjects=" + st.SceneObjects + " sceneTruncated=" + st.SceneTruncated
-                                + " replyNodes=" + treeNodes + " replySceneObjects=" + sceneObjects + " boxesWithoutNode=" + withoutNode);
-                            calls.Add(callMs);
-                            totals.Add(st.TotalMs);
+                                + " replyNodes=" + treeNodes + " replySceneObjects=" + sceneObjects + " boxesWithoutNode=" + withoutNode + " flushed=" + flushed);
+                            if (flushed)
+                            {
+                                calls.Add(callMs);
+                                totals.Add(st.TotalMs);
+                            }
                         }
 
                         yield return new WaitForSecondsRealtime(1.5f);

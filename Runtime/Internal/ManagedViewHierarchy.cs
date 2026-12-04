@@ -885,7 +885,8 @@ namespace Bugsee.Internal
             }
             catch (Exception)
             {
-                // Destroyed under the read: this object is in the tree, not in the scene.
+                // Destroyed under the read: this object is in the tree, not in the scene, and its node says something was left out.
+                _snapshot.SetTruncated(node);
             }
 
             scene.MainMs += (Stopwatch.GetTimestamp() - started) * 1000.0 / Stopwatch.Frequency;

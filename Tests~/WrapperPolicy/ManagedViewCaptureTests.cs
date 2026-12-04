@@ -809,7 +809,7 @@ namespace Bugsee.WrapperPolicy.Tests
             var before = rig.Now;
             rig.Engine.Flush();
             Assert.That(rig.Now - before, Is.GreaterThanOrEqualTo(60).And.LessThan(61));
-            rig.Engine.FlushTreeMs = 0; // what the diagnostics override holds when no measurement runs: the pause's own share
+            rig.Engine.FlushTreeMs = 0; // not above 0: the pause's own share
             rig.RunWorker();
             rig.Ask();
             rig.Engine.Pump();

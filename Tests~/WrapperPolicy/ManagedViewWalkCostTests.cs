@@ -435,8 +435,12 @@ namespace Bugsee.WrapperPolicy.Tests
             Assert.That(renderer, Does.Not.Contain(".GetType()"), "the renderer's type comes from ReadComponents");
             Assert.That(renderer.IndexOf("r.isVisible", StringComparison.Ordinal), Is.LessThan(renderer.IndexOf("go.layer", StringComparison.Ordinal)), "the layer is asked only of a renderer that is drawn");
             Assert.That(renderer, Does.Contain("_snapshot.AddSceneObject(node, kind, layer, 0, matrix, cx, cy, cz, sx, sy, sz);"));
+            Assert.That(renderer, Does.Contain("if (scene.ObjectCount >= MaxSceneObjectsRead) { scene.Incomplete = true; return; }"), "the read limit still says the scene is incomplete");
+            Assert.That(Method(source, "void ReadSceneObject(GameObject go, int node, Canvas canvas, Renderer renderer, Type rendererType)"), Does.Contain("_snapshot.SetTruncated(node);"),
+                "a scene object whose read threw is missing from the scene: its node says so, and so the scene"); 
             var canvas = Method(source, "void ReadCanvas(ManagedViewSceneSnapshot scene, Canvas canvas, GameObject go, int node)");
             Assert.That(canvas, Does.Contain("_snapshot.AddSceneObject(node, SceneObjectKind.Ui, go.layer, drawnBy, Matrix16,"));
+            Assert.That(canvas, Does.Contain("if (scene.ObjectCount >= MaxSceneObjectsRead) { scene.Incomplete = true; return; }"));
 
             // The cameras: before the walk's first node and again when it ends (the selection uses where they ended up).
             var step = Method(source, "public bool Step(Func<bool> sliceExpired)");

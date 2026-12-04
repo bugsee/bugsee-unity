@@ -124,8 +124,8 @@ namespace Bugsee.WrapperPolicy
         public int MaxNodes = ManagedViewBudget.DefaultMaxNodes;
 
         /// <summary>
-        /// Main thread: the main-thread time a pause gives the walk (<see cref="Flush"/>; <see cref="ManagedViewRequests.FlushTreeMs"/> unless
-        /// a measurement sets another; a value that is not above 0 means the default).
+        /// Main thread: the main-thread time a pause gives the walk (<see cref="Flush"/>; <see cref="ManagedViewRequests.FlushTreeMs"/>, which
+        /// is what the player uses; a test may set another, and a value that is not above 0 means the default).
         /// </summary>
         public double FlushTreeMs = ManagedViewRequests.FlushTreeMs;
 
