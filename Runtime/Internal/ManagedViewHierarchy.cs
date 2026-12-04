@@ -348,6 +348,8 @@ namespace Bugsee.Internal
         // The subtrees of the root objects, waiting until every root object of every scene has its node; then pushed, the smallest on top.
         Frame[] _deferred;
         readonly ManagedViewRootOrder _rootOrder;
+        int _deferredNext;   // the next waiting subtree, by its place in the sorted order
+        bool _rootsSorted;
         // The three above, emptied, kept for the next walk (main thread; a walk takes them when it starts and gives them back when it ends, so a
         // walk that outlives another never shares them). Kept only up to KeptFrames each, and dropped on Application.lowMemory.
         static Frame[] _spareStack, _spareDeferred;
@@ -571,21 +573,29 @@ namespace Bugsee.Internal
             _deferred[index] = frame;
         }
 
-        // Every root object has its node: their subtrees go on the stack, the smallest on top (read first). False when there are none. After a
-        // cut they are pushed too: each is looked at once more to mark its node truncated (its children are left out).
+        // Every root object has its node: the next waiting subtree goes on the stack, the smallest first, one at a time (the stack stays as deep
+        // as the hierarchy). False when none is left. After a cut the waiting subtrees are left out and each node says so, without a call into
+        // Unity (a pause's read must not go on asking thousands of root objects whether they still exist after its share is spent).
         bool PushDeferredRoots()
         {
             var count = _rootOrder.Count;
-            if (count == 0) return false;
-            _rootOrder.Sort();
-            for (var i = count - 1; i >= 0; i--)
+            if (_deferredNext >= count) return false;
+            if (_deferredNext == 0 && !_rootsSorted) { _rootOrder.Sort(); _rootsSorted = true; }
+            if (_cut)
             {
-                var k = _rootOrder.At(i);
-                Push(_deferred[k]);
-                _deferred[k] = default;
+                for (; _deferredNext < count; _deferredNext++)
+                {
+                    var cut = _rootOrder.At(_deferredNext);
+                    _snapshot.SetTruncated(_deferred[cut].Node);
+                    _deferred[cut] = default;
+                }
+
+                return false;
             }
 
-            _rootOrder.Clear();
+            var k = _rootOrder.At(_deferredNext++);
+            Push(_deferred[k]);
+            _deferred[k] = default;
             return true;
         }
 
@@ -620,6 +630,7 @@ namespace Bugsee.Internal
                 // it took its whole subtree with it: nothing that still exists is left out, so the tree is not marked cut for it.
                 if (f.Transform == null) { if (!f.Root || f.Next > 0) _snapshot.SetTruncated(node); return false; }
                 var childCount = f.Transform.childCount;
+                if (childCount < f.Count) _snapshot.SetTruncated(node); // a child went away: the next one is not at the index the walk holds, one is skipped
                 f.Count = childCount;
                 f.Slice = _slice;
                 _stepRead = true;

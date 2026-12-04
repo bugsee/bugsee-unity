@@ -166,6 +166,7 @@ namespace Bugsee.Sample
                 + " checkWriter=" + checkWriter + " warmUpMs=" + F(ManagedViewDiagnostics.WarmUpMs));
             CheckProjection();
             yield return MicroCost();
+            RestoreCamera(); // (MicroCost's synthetic scene set the camera to draw only its layer: N=0 measures the world the game draws)
             ManagedViewDiagnostics.LogEveryCapture = true;
             ManagedViewDiagnostics.KeepReplies = true; // (a reference to each reply, read after the capture's window: no allocation inside it)
             ManagedViewDiagnostics.CheckWriter = checkWriter;
@@ -271,6 +272,7 @@ namespace Bugsee.Sample
 
                     ManagedViewDiagnostics.MaxNodesOverride = ceilingBefore;
                     if (root != null) UnityEngine.Object.Destroy(root);
+                    RestoreCamera(); // (a 0 after this N measures the world the game draws)
                     yield return null;
                 }
             }
@@ -368,6 +370,14 @@ namespace Bugsee.Sample
                         Bugsee.CaptureViewHierarchy();
                         // Android asks from its UI thread, so the capture starts in a later frame; iOS starts it inside the call.
                         for (var waited = 0; waited < 60 && !ManagedViewDiagnostics.IsCapturing && ManagedViewDiagnostics.Count == before; waited++) yield return null;
+                        if (!ManagedViewDiagnostics.IsCapturing)
+                        {
+                            // the capture never started, or already replied (iOS answers a tiny scene inside the request): no pause to time
+                            Debug.Log("[VHSCALE] pause n=" + n + " run=" + run + " skipped: no capture running at the pause");
+                            yield return new WaitForSecondsRealtime(1.5f);
+                            continue;
+                        }
+
                         var sw = System.Diagnostics.Stopwatch.StartNew();
                         ManagedViewDiagnostics.FlushAsOnPause();
                         sw.Stop();
@@ -397,6 +407,7 @@ namespace Bugsee.Sample
                     Debug.Log("[VHSCALE] pause summary n=" + n + " callMs median=" + F(Median(calls)) + " max=" + F(Max(calls))
                         + " | totalMs median=" + F(Median(totals)) + " max=" + F(Max(totals)));
                     if (root != null) UnityEngine.Object.Destroy(root);
+                    RestoreCamera();
                     root = null;
                     yield return null;
                 }

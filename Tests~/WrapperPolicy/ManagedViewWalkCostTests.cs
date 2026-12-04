@@ -465,10 +465,18 @@ namespace Bugsee.WrapperPolicy.Tests
             Assert.That(deferRoot, Does.Contain("_rootOrder.Add(size)"));
             Assert.That(deferRoot, Does.Contain("_stack[_sp] = default;"));
             var push = Method(source, "bool PushDeferredRoots()");
-            Assert.That(push.IndexOf("_rootOrder.Sort();", StringComparison.Ordinal), Is.LessThan(push.IndexOf("for (var i = count - 1; i >= 0; i--)", StringComparison.Ordinal)),
-                "sorted, then pushed from the biggest down: the smallest is on top of the stack and read first");
+            Assert.That(push, Does.Contain("if (_deferredNext == 0 && !_rootsSorted) { _rootOrder.Sort(); _rootsSorted = true; }"), "sorted once, before the first subtree");
+            Assert.That(push.IndexOf("_rootOrder.Sort();", StringComparison.Ordinal), Is.LessThan(push.IndexOf("var k = _rootOrder.At(_deferredNext++);", StringComparison.Ordinal)),
+                "then pushed one at a time, the smallest first: the stack stays as deep as the hierarchy");
+            Assert.That(Count(push, "Push("), Is.EqualTo(1));
             Assert.That(push, Does.Contain("Push(_deferred[k]);"));
-            Assert.That(push, Does.Contain("_rootOrder.Clear();"));
+            // After a cut the waiting subtrees are marked, with no call into Unity.
+            var cutAt = push.IndexOf("if (_cut)", StringComparison.Ordinal);
+            var cutBranch = push.Substring(cutAt, push.IndexOf("var k = _rootOrder.At(_deferredNext++);", StringComparison.Ordinal) - cutAt);
+            Assert.That(cutBranch, Does.Contain("_snapshot.SetTruncated(_deferred[cut].Node);"));
+            Assert.That(cutBranch, Does.Not.Contain(".Transform"), "nothing of Unity is asked once the walk is cut");
+            // A child that went away between slices shifts the indexes: the frame's node says one was skipped.
+            Assert.That(stepFrame, Does.Contain("if (childCount < f.Count) _snapshot.SetTruncated(node);"));
             // A root object destroyed while it waited took its subtree with it: its frame is dropped without marking the tree cut.
             Assert.That(deferRoot, Does.Contain("frame.Root = true;"));
             Assert.That(stepFrame, Does.Contain("if (f.Transform == null) { if (!f.Root || f.Next > 0) _snapshot.SetTruncated(node); return false; }"));
