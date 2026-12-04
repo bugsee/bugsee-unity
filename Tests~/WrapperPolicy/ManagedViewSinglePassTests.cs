@@ -231,6 +231,7 @@ namespace Bugsee.WrapperPolicy.Tests
             public int Next;
             public int Node;
             public int Depth;
+            public int Count;          // SlicedWalk: the child count last seen
         }
 
         /// <summary>
@@ -495,7 +496,7 @@ namespace Bugsee.WrapperPolicy.Tests
                     if (o.WorldCanvas) snapshot.AddSceneObject(node, SceneObjectKind.Ui, 5, 0, Matrix(0, 0, 10), 0, 0, 0, 2, 1, 0);
                 }
 
-                if (o.Children.Count > 0) stack.Add(new Open { Owner = o, Node = node, Depth = depth });
+                if (o.Children.Count > 0) stack.Add(new Open { Owner = o, Node = node, Depth = depth, Count = o.Children.Count });
                 return false;
             }
 
@@ -534,6 +535,14 @@ namespace Bugsee.WrapperPolicy.Tests
                 }
 
                 var list = f.Roots ?? f.Owner.Children;
+                if (f.Owner != null)
+                {
+                    // the walker's rule: a child that went away under a frame the walk had started shifts the indexes, one is skipped
+                    if (list.Count < f.Count && f.Next > 0) snapshot.SetTruncated(f.Node);
+                    f.Count = list.Count;
+                    stack[top] = f;
+                }
+
                 if (f.Next >= list.Count) { stack.RemoveAt(top); continue; }
                 if (budget.IsExhausted) { snapshot.SetTruncated(f.Node); stack.RemoveAt(top); continue; }
                 var child = list[f.Next++];
@@ -675,6 +684,7 @@ namespace Bugsee.WrapperPolicy.Tests
 
             world.Count = nextId - 1;
             var small = sizes.Where((s, i) => i != 4).Sum();
+            // (small counts the 33 small root objects themselves; with the root and the scene node, small + 2 nodes hold them whole)
             foreach (var ceiling in new[] { 40, small + 2 + 1 + 34, small + 600 })
             {
                 var snapshot = new ManagedViewSnapshot(16) { Scene = new ManagedViewSceneSnapshot() };

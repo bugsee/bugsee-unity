@@ -39,8 +39,8 @@ namespace Bugsee.WrapperPolicy
     {
         /// <summary>
         /// The node ceiling: the most nodes one tree holds, the root and the scene nodes included. It is not what stops a tree on today's
-        /// phones (the deadline is: in its window an iPhone XS reads several thousand nodes of a big scene, a HONOR WOD-LX1 about 650 to
-        /// 1000), it bounds what a capture can cost where time does not: a faster phone, a scene of very cheap objects. Each node was about
+        /// phones (the deadline is: in its window an iPhone XS reads several thousand nodes of a big scene, a HONOR WOD-LX1 about 1400 to
+        /// 1500 with the scene read in the same walk), it bounds what a capture can cost where time does not: a faster phone, a scene of very cheap objects. Each node was about
         /// 1 KB of managed memory while the reply was built (about half of it now: DESIGN.md, "The capture's write path") and 100 to 115 characters of JSON
         /// (more with names), so the ceiling kept one tree near 8 MB of transient heap and 0.8 to 0.9 MB of reply, the size the 3D scene block's
         /// own limits already allow (<see cref="ManagedViewSceneJson.DefaultMaxObjects"/>). Until the walk became time-sliced and the

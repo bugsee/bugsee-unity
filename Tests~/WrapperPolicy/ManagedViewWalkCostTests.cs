@@ -476,10 +476,10 @@ namespace Bugsee.WrapperPolicy.Tests
             Assert.That(cutBranch, Does.Contain("_snapshot.SetTruncated(_deferred[cut].Node);"));
             Assert.That(cutBranch, Does.Not.Contain(".Transform"), "nothing of Unity is asked once the walk is cut");
             // A child that went away between slices shifts the indexes: the frame's node says one was skipped.
-            Assert.That(stepFrame, Does.Contain("if (childCount < f.Count) _snapshot.SetTruncated(node);"));
+            Assert.That(stepFrame, Does.Contain("if (childCount < f.Count && f.Next > 0) _snapshot.SetTruncated(node);"), "only when children were read already: a frame not started reads all that are left");
             // A root object destroyed while it waited took its subtree with it: its frame is dropped without marking the tree cut.
             Assert.That(deferRoot, Does.Contain("frame.Root = true;"));
-            Assert.That(stepFrame, Does.Contain("if (f.Transform == null) { if (!f.Root || f.Next > 0) _snapshot.SetTruncated(node); return false; }"));
+            Assert.That(stepFrame, Does.Contain("if (f.Transform == null) { if (!f.Root || f.Next > 0) _snapshot.SetTruncated(node); _stepRead = true; return false; }"));
             // The stack, the waiting frames and the order are used again by the next walk (no allocation per root object per capture), within a bound.
             var finish = Method(source, "void Finish()");
             Assert.That(finish, Does.Contain("if (_stack.Length <= KeptFrames) _spareStack = _stack;"));

@@ -628,9 +628,11 @@ namespace Bugsee.Internal
                 // is not asked again for every child.
                 // Destroyed between slices: its other children are lost, and the node says so. A root object destroyed before the walk went into
                 // it took its whole subtree with it: nothing that still exists is left out, so the tree is not marked cut for it.
-                if (f.Transform == null) { if (!f.Root || f.Next > 0) _snapshot.SetTruncated(node); return false; }
+                if (f.Transform == null) { if (!f.Root || f.Next > 0) _snapshot.SetTruncated(node); _stepRead = true; return false; }
                 var childCount = f.Transform.childCount;
-                if (childCount < f.Count) _snapshot.SetTruncated(node); // a child went away: the next one is not at the index the walk holds, one is skipped
+                // A child went away: when the walk had already read some children, the next one is not at the index it holds and one is skipped.
+                // (A frame not started yet, a root object's that waited for its turn, reads all that are left.)
+                if (childCount < f.Count && f.Next > 0) _snapshot.SetTruncated(node);
                 f.Count = childCount;
                 f.Slice = _slice;
                 _stepRead = true;
