@@ -174,11 +174,44 @@ namespace Bugsee.WrapperPolicy
         /// </summary>
         public bool EmitNames = true;
 
-        /// <summary>Set by the walk when the whole tree was read (the scene may still be read after it): a capture cut off later does not mark the tree truncated.</summary>
+        /// <summary>Set by the walk when the whole tree was read: a capture cut off later does not mark the tree truncated.</summary>
         public bool TreeComplete;
 
-        /// <summary>The 3D scene read after the tree (the <c>Scene</c> levels of <c>SceneGraphCapture</c> only); null when none is captured.</summary>
+        /// <summary>
+        /// The 3D scene, read by the same walk as the tree (the <c>Scene</c> levels of <c>SceneGraphCapture</c> only); null when none is
+        /// captured. Its objects are added with <see cref="AddSceneObject"/>, which takes the id of a node of this snapshot: every scene
+        /// object has a tree node with its id (specs: sdk/viewtree-scene, rule 10, "Ids link the two views").
+        /// </summary>
         public ManagedViewSceneSnapshot Scene;
+
+        /// <summary>
+        /// Adds the 3D scene object of <paramref name="node"/> (a node of this snapshot, not a scene node and not the root) to <see cref="Scene"/>,
+        /// under the node's id: the box can only be one of a node that is in the tree. The arguments after the node are those of
+        /// <see cref="ManagedViewSceneSnapshot.AddObject"/>.
+        /// </summary>
+        public void AddSceneObject(
+            int node, SceneObjectKind kind, int layer, int drawnBy, float[] localToWorld,
+            float centerX, float centerY, float centerZ, float sizeX, float sizeY, float sizeZ)
+        {
+            if (Scene == null) throw new InvalidOperationException("this snapshot has no 3D scene");
+            if (node <= 0 || node >= _count) throw new ArgumentOutOfRangeException(nameof(node), "a scene object belongs to a node of the tree");
+            var id = _id[node];
+            if (_idText[node] != null || id < int.MinValue || id > int.MaxValue)
+                throw new ArgumentException("a scene object's node is an object's (an instance id), not a scene's", nameof(node));
+            Scene.AddObject((int)id, kind, layer, drawnBy, localToWorld, centerX, centerY, centerZ, sizeX, sizeY, sizeZ);
+        }
+
+        /// <summary>
+        /// The tree and the 3D scene are read in one walk, so a node the walk marked as cut short (its deadline, its node ceiling, the depth
+        /// limit, a pause's share, a scene that changed under it) left out the scene objects below it as well: the scene says it is incomplete.
+        /// Called by the worker before the reply is written; nothing without a scene or without a cut changes, and neither does a scene with no
+        /// camera (nothing qualifies without one, so it is complete and empty wherever the walk stopped).
+        /// </summary>
+        public void MarkSceneIncompleteWhereTreeIs()
+        {
+            if (Scene == null || Scene.Incomplete || Scene.Skipped == ManagedViewSceneSnapshot.SkippedNoCamera) return;
+            if (AnyTruncated) Scene.Incomplete = true;
+        }
 
         /// <summary>
         /// Appends a node and returns its index. <paramref name="parent"/> is an index already returned, or

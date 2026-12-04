@@ -20,6 +20,9 @@ namespace Bugsee.Sample
     /// (a 1 s slice) to show what slicing buys. Not self-checking: it logs measurements, no PASS/FAIL.
     /// <c>vhscaleupload</c> (<see cref="RunUpload"/>) builds the same kind of scene for each N (default 2000, 5000, 20000), lets it stand and uploads
     /// ONE manual report per N titled <c>e2e-vhscale-&lt;N&gt;-&lt;runId&gt;</c>, so the stored view tree (with its 3D scene block) can be opened in the web viewer.
+    /// Every capture line also counts the reply's tree nodes, its scene objects and the scene objects without a tree node (<c>boxesWithoutNode</c>, which
+    /// must be 0: the viewer links a box and its row by the id). <c>vhscalepause</c> (<see cref="RunPause"/>) times the one read no frame slices: what a
+    /// pause of the player does to a running capture.
     /// </summary>
     static class VhScaleE2E
     {
@@ -160,6 +163,7 @@ namespace Bugsee.Sample
             CheckProjection();
             yield return MicroCost();
             ManagedViewDiagnostics.LogEveryCapture = true;
+            ManagedViewDiagnostics.KeepReplies = true; // (a reference to each reply, read after the capture's window: no allocation inside it)
             ManagedViewDiagnostics.CheckWriter = checkWriter;
             var checksBefore = ManagedViewDiagnostics.WriterChecks; // (the counters are the process's: this run reports its own)
             var mismatchesBefore = ManagedViewDiagnostics.WriterMismatches;
@@ -208,6 +212,7 @@ namespace Bugsee.Sample
                             Bugsee.CaptureViewHierarchy();
                             var repliedAt = -1f;
                             ManagedViewCaptureStats observed = null;
+                            string reply = null;
                             while (Time.realtimeSinceStartup - calledAt < 5f)
                             {
                                 yield return null;
@@ -218,6 +223,7 @@ namespace Bugsee.Sample
                                     GcRestore(gcMode);
                                     repliedAt = Time.realtimeSinceStartup;
                                     observed = ManagedViewDiagnostics.Last; // kept now: a capture the SDK starts later must not replace it
+                                    reply = ManagedViewDiagnostics.LastReply;
                                 }
                                 if (repliedAt >= 0 && Time.realtimeSinceStartup - repliedAt >= AfterReplySeconds) break;
                             }
@@ -231,6 +237,7 @@ namespace Bugsee.Sample
                             }
                             else
                             {
+                                CountLinks(reply, out var replyNodes, out var replySceneObjects, out var withoutNode);
                                 Debug.Log("[VHSCALE] n=" + n + " ceiling=" + ceiling + " run=" + run + " outcome=" + st.Outcome + " nodes=" + st.Nodes + " chars=" + st.Chars
                                     + " mainMs=" + F(st.MainMs) + " slices=" + st.Slices + " maxSliceMs=" + F(st.MaxSliceMs) + " workerMs=" + F(st.WorkerMs)
                                     + " workerStartMs=" + F(st.WorkerStartMs) + " treeWrittenMs=" + F(st.TreeWrittenMs)
@@ -243,6 +250,7 @@ namespace Bugsee.Sample
                                     + " scene=" + st.Scene + " sceneObjects=" + st.SceneObjects + " sceneCameras=" + st.SceneCameras + " sceneChars=" + st.SceneChars
                                     + " sceneUnits=" + st.SceneUnits + " sceneRenderers=" + st.SceneRenderers + " sceneMainMs=" + F(st.SceneMainMs) + " sceneWorkerMs=" + F(st.SceneWorkerMs) + " sceneTruncated=" + st.SceneTruncated
                                     + " usPerNode=" + (st.Nodes > 0 ? (st.MainMs * 1000.0 / st.Nodes).ToString("F2", CultureInfo.InvariantCulture) : "n/a")
+                                    + " replyNodes=" + replyNodes + " replySceneObjects=" + replySceneObjects + " boxesWithoutNode=" + withoutNode
                                     + " frames " + Percentiles(frames));
                                 mains.Add(st.MainMs);
                                 totals.Add(st.TotalMs);
@@ -260,7 +268,6 @@ namespace Bugsee.Sample
                     ManagedViewDiagnostics.MaxNodesOverride = ceilingBefore;
                     UnityEngine.Object.Destroy(root);
                     yield return null;
-                    if (n <= FeedCompareMaxObjects) yield return FeedCompare(n);
                 }
             }
             finally
@@ -268,6 +275,7 @@ namespace Bugsee.Sample
                 ManagedViewDiagnostics.SliceMsOverride = 0;
                 ManagedViewDiagnostics.MaxNodesOverride = ceilingBefore;
                 ManagedViewDiagnostics.LogEveryCapture = false;
+                ManagedViewDiagnostics.KeepReplies = false;
                 ManagedViewDiagnostics.CheckWriter = false;
                 GcRestore(gcModeAtStart); // (a capture that never replied, or a scenario stopped mid-capture, left the collector off)
                 RestoreCamera();
@@ -302,70 +310,103 @@ namespace Bugsee.Sample
             catch (Exception) { }
         }
 
-        const int FeedCompareMaxObjects = 5000;
-
-        // The 3D scene read takes the renderers the tree walk found instead of walking every transform again (ManagedViewDiagnostics.DisableSceneFeed
-        // switches that off). On a world that holds still the two must give the same reply: the other root objects are hidden, a fresh synthetic scene
-        // of n objects is built, and five unsliced captures alternate feed on, off, on, off, on (the first is dropped: renderers are only "visible"
-        // after a few frames). Logs `[VHSCALE] feed-compare n=... identical=...` with the reply sizes. The frame counter in the scene block is ignored.
-        static IEnumerator FeedCompare(int n)
+        // Every 3D scene object of a reply must have the tree node with its id (specs: sdk/viewtree-scene, rule 10; the viewer links a box and
+        // its row by it). Counts the reply's tree nodes, its scene objects and the scene objects with no node; -1 each for no reply. The scene is
+        // the root's last key, after the tree; a name that holds the text "id":" is escaped in the JSON, so the pattern only finds the keys.
+        internal static void CountLinks(string json, out int treeNodes, out int sceneObjects, out int withoutNode)
         {
-            var hidden = new List<GameObject>();
+            treeNodes = sceneObjects = withoutNode = -1;
+            if (json == null) return;
+            var sceneAt = json.LastIndexOf(",\"scene\":{", StringComparison.Ordinal);
+            var tree = sceneAt < 0 ? json : json.Substring(0, sceneAt);
+            var ids = new HashSet<string>();
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(tree, "\"id\":\"([^\"]*)\"")) ids.Add(m.Groups[1].Value);
+            treeNodes = ids.Count;
+            sceneObjects = 0;
+            withoutNode = 0;
+            if (sceneAt < 0) return;
+            var objectsAt = json.IndexOf("\"objects\":[", sceneAt, StringComparison.Ordinal);
+            if (objectsAt < 0) return;
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(json.Substring(objectsAt), "\"id\":\"([^\"]*)\""))
+            {
+                sceneObjects++;
+                if (!ids.Contains(m.Groups[1].Value)) withoutNode++;
+            }
+        }
+
+        /// <summary>
+        /// <c>vhscalepause</c>: times the one read of the managed view hierarchy that no frame slices, the one a pause of the player makes
+        /// (MainThreadDispatcher.OnApplicationPause: the rest of the walk is read at once). For each N (the synthetic objects on top of the sample's
+        /// own world) it asks for a capture <c>Runs</c> times and, in the first frame the capture runs, does what the pause does without pausing
+        /// the player (<see cref="ManagedViewDiagnostics.FlushAsOnPause"/>: the same read on the same thread; works on every platform), timing that
+        /// call. Logs <c>[VHSCALE] pause n=.. run=..</c> per capture (callMs: the whole unsliced read) with the reply's tree nodes, scene objects and
+        /// scene objects without a node, and a <c>[VHSCALE] pause summary</c> per N.
+        /// </summary>
+        public static IEnumerator RunPause(int[] counts)
+        {
+            if (counts == null || counts.Length == 0) counts = new[] { 1, 5000 };
+            Debug.Log("[VHSCALE] pause start launched=" + Bugsee.IsLaunched + " dev=" + Debug.isDebugBuild + " unity=" + Application.unityVersion
+                + " screen=" + Screen.width + "x" + Screen.height + " counts=" + string.Join(",", counts) + " runs=" + Runs + " flushTreeMs=" + F(ManagedViewRequests.FlushTreeMs));
+            ManagedViewDiagnostics.LogEveryCapture = true;
+            ManagedViewDiagnostics.KeepReplies = true;
             GameObject root = null;
-            var replies = new List<string>();
-            var feedUsed = new List<bool>();
-            var advanced = true;
-            var savedSlice = ManagedViewDiagnostics.SliceMsOverride;
             try
             {
-                var me = UnityEngine.Object.FindObjectOfType<BugseeSampleBootstrap>();
-                var mine = me != null ? me.transform.root.gameObject : null;
-                for (var i = 0; i < UnityEngine.SceneManagement.SceneManager.sceneCount; i++)
-                    foreach (var go in UnityEngine.SceneManagement.SceneManager.GetSceneAt(i).GetRootGameObjects())
-                        if (go != mine && go.activeSelf && go.GetComponentInChildren<Camera>(true) == null && go.GetComponentInChildren<AudioListener>(true) == null)
+                foreach (var n in counts)
+                {
+                    root = Build(n);
+                    yield return new WaitForSecondsRealtime(4f);
+                    var calls = new List<double>();
+                    var totals = new List<double>();
+                    for (var run = 1; run <= Runs; run++)
+                    {
+                        var before = ManagedViewDiagnostics.Count;
+                        Bugsee.CaptureViewHierarchy();
+                        // Android asks from its UI thread, so the capture starts in a later frame; iOS starts it inside the call.
+                        for (var waited = 0; waited < 60 && !ManagedViewDiagnostics.IsCapturing && ManagedViewDiagnostics.Count == before; waited++) yield return null;
+                        var sw = System.Diagnostics.Stopwatch.StartNew();
+                        ManagedViewDiagnostics.FlushAsOnPause();
+                        sw.Stop();
+                        var callMs = sw.Elapsed.TotalMilliseconds;
+                        var started = Time.realtimeSinceStartup;
+                        while (ManagedViewDiagnostics.Count == before && Time.realtimeSinceStartup - started < 5f) yield return null;
+                        var st = ManagedViewDiagnostics.Count == before + 1 ? ManagedViewDiagnostics.Last : null;
+                        if (st == null)
                         {
-                            go.SetActive(false);
-                            hidden.Add(go);
+                            Debug.Log("[VHSCALE] pause n=" + n + " run=" + run + " NO REPLY RECORDED (or another capture intervened)");
+                        }
+                        else
+                        {
+                            CountLinks(ManagedViewDiagnostics.LastReply, out var treeNodes, out var sceneObjects, out var withoutNode);
+                            Debug.Log("[VHSCALE] pause n=" + n + " run=" + run + " outcome=" + st.Outcome + " nodes=" + st.Nodes + " callMs=" + F(callMs)
+                                + " mainMs=" + F(st.MainMs) + " slices=" + st.Slices + " maxSliceMs=" + F(st.MaxSliceMs) + " sceneMainMs=" + F(st.SceneMainMs)
+                                + " handOffMs=" + F(st.HandOffMs) + " totalMs=" + F(st.TotalMs) + " truncated=" + st.Truncated + " scene=" + st.Scene
+                                + " sceneObjects=" + st.SceneObjects + " sceneTruncated=" + st.SceneTruncated
+                                + " replyNodes=" + treeNodes + " replySceneObjects=" + sceneObjects + " boxesWithoutNode=" + withoutNode);
+                            calls.Add(callMs);
+                            totals.Add(st.TotalMs);
                         }
 
-                root = Build(n);
-                ManagedViewDiagnostics.KeepReplies = true;
-                ManagedViewDiagnostics.SliceMsOverride = 1000;
-                yield return new WaitForSecondsRealtime(2f);
-                for (var run = 1; run <= 5; run++)
-                {
-                    ManagedViewDiagnostics.DisableSceneFeed = run % 2 == 0;
-                    var before = ManagedViewDiagnostics.Count;
-                    Bugsee.CaptureViewHierarchy();
-                    var started = Time.realtimeSinceStartup;
-                    while (ManagedViewDiagnostics.Count == before && Time.realtimeSinceStartup - started < 5f) yield return null;
-                    advanced &= ManagedViewDiagnostics.Count > before;
-                    feedUsed.Add(ManagedViewDiagnostics.LastSceneFeedUsed);
-                    replies.Add(ManagedViewDiagnostics.LastReply);
-                    yield return new WaitForSecondsRealtime(0.5f);
+                        yield return new WaitForSecondsRealtime(1.5f);
+                    }
+
+                    Debug.Log("[VHSCALE] pause summary n=" + n + " callMs median=" + F(Median(calls)) + " max=" + F(Max(calls))
+                        + " | totalMs median=" + F(Median(totals)) + " max=" + F(Max(totals)));
+                    UnityEngine.Object.Destroy(root);
+                    root = null;
+                    yield return null;
                 }
             }
             finally
             {
-                ManagedViewDiagnostics.DisableSceneFeed = false;
-                ManagedViewDiagnostics.KeepReplies = false;
-                ManagedViewDiagnostics.SliceMsOverride = savedSlice;
                 if (root != null) UnityEngine.Object.Destroy(root);
-                foreach (var go in hidden) if (go != null) go.SetActive(true);
+                ManagedViewDiagnostics.KeepReplies = false;
+                ManagedViewDiagnostics.LogEveryCapture = false;
                 RestoreCamera();
+                Debug.Log("[VHSCALE] done");
             }
-
-            string Norm(string json) => json == null ? null : System.Text.RegularExpressions.Regex.Replace(json, "\"frame\":\\d+", "\"frame\":0");
-            // the "on" captures (1, 3, 5) really used the feed and the "off" ones (2, 4) did not, and every capture settled: otherwise nothing was compared
-            // a renderer object (mesh, skinned, sprite, particles, line, tilemap or other: any kind but a canvas's "ui") must be in the reply, or nothing was compared
-            var hasRenderers = replies.Count == 5;
-            for (var i = 1; hasRenderers && i < 5; i++)
-                hasRenderers = replies[i] != null && System.Text.RegularExpressions.Regex.IsMatch(replies[i], "\"kind\":\"(?!ui\")");
-            var identical = hasRenderers && advanced && feedUsed[2] && feedUsed[4] && !feedUsed[1] && !feedUsed[3];
-            for (var i = 2; identical && i < 5; i++) identical = Norm(replies[i]) == Norm(replies[1]);
-            Debug.Log("[VHSCALE] feed-compare n=" + n + " identical=" + identical + " captures=" + replies.Count + " inconclusive=" + (replies.Count == 5 && !hasRenderers) + " feedUsed=" + string.Join("/", feedUsed) + " chars="
-                + string.Join("/", replies.ConvertAll(r => r == null ? "null" : r.Length.ToString(CultureInfo.InvariantCulture))));
         }
+
 
         // The wrapper projects box corners with the camera's matrices copied once (ManagedViewProjection) instead of one
         // Camera.WorldToScreenPoint call per corner; this compares the two on this device.

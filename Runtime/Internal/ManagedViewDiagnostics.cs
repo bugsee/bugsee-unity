@@ -22,11 +22,17 @@ namespace Bugsee.Internal
         /// <summary>When above 0, the tree's node ceiling instead of <see cref="ManagedViewBudget.DefaultMaxNodes"/> (the sample measures what a ceiling costs; 1500 is the cap the tree had before).</summary>
         public static int MaxNodesOverride;
 
-        /// <summary>True: the 3D scene read walks every transform itself instead of using what the tree walk found (the sample's comparison of the two on one scene: the replies must be identical).</summary>
-        public static bool DisableSceneFeed;
+        /// <summary>When above 0, the main-thread ms a pause gives the walk instead of <see cref="ManagedViewRequests.FlushTreeMs"/> (the sample times a pause with and without the limit).</summary>
+        public static double FlushTreeMsOverride;
 
-        /// <summary>Whether the last 3D scene read used what the tree walk found (true) or walked every transform itself (false: the feed was off, or the tree skipped something it cannot resume from, e.g. a root object appeared during the walk). Written on the main thread.</summary>
-        public static volatile bool LastSceneFeedUsed;
+        /// <summary>Main thread: true while a capture is running (requested and not yet replied).</summary>
+        public static bool IsCapturing => ManagedViewHierarchy.IsBusy;
+
+        /// <summary>
+        /// Main thread: does to the running capture what a pause of the player does (the rest of the walk is read at once and handed to the
+        /// worker), without pausing anything, so the sample can time that read where it cannot pause the player itself.
+        /// </summary>
+        public static void FlushAsOnPause() => MainThreadDispatcher.FlushAsOnPause();
 
         /// <summary>
         /// True: after each reply the worker writes the same snapshot once more with the reference writer (the tree of node objects, a string

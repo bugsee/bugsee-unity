@@ -32,27 +32,10 @@ namespace Bugsee.WrapperPolicy
         /// </summary>
         public static bool PresizeSeenSet(int capacity) => capacity > MinCapacity;
 
-        /// <summary>The scene feed's renderer list never starts below the size it always had.</summary>
-        public const int MinFeedCapacity = 256;
-
-        /// <summary>
-        /// The size the scene feed's renderer list starts with, by the same rule as <see cref="Capacity"/>: the renderers the previous
-        /// capture's tree fed plus an eighth, at least <see cref="MinFeedCapacity"/> and at most one per node of the budget. A list that
-        /// starts at 256 and doubles reallocates three times for a tree of 1500 renderers.
-        /// </summary>
-        public static int FeedCapacity(int previousRenderers, int maxNodes)
-        {
-            var cap = maxNodes < MinFeedCapacity ? MinFeedCapacity : maxNodes;
-            if (previousRenderers <= 0) return MinFeedCapacity;
-            var want = (long)previousRenderers + previousRenderers / 8;
-            if (want < MinFeedCapacity) return MinFeedCapacity;
-            return want > cap ? cap : (int)want;
-        }
-
         /// <summary>
         /// The object rows the 3D scene's snapshot starts with, by the same rule: the objects the previous capture read plus an eighth, at
         /// least <see cref="ManagedViewSceneSnapshot.MinObjectCapacity"/>. Starting at 256 and doubling allocated the six arrays twice over
-        /// for a scene of thousands of visible renderers (about 85 bytes a row). No upper bound of its own: the read stops at its deadline.
+        /// for a scene of thousands of visible renderers (about 85 bytes a row). No upper bound of its own: the walk stops at its deadline.
         /// </summary>
         public static int SceneObjectCapacity(int previousObjects)
         {

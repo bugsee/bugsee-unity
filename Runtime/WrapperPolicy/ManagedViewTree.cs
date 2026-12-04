@@ -31,15 +31,17 @@ namespace Bugsee.WrapperPolicy
     /// <summary>
     /// What one hierarchy walk may cost: a deadline, a depth and a node count. The walk stops taking nodes once any of
     /// them is spent, and the result says it was cut short. Time is the limit a capture normally meets (the walk gets 5% of
-    /// each frame until its deadline); the node count is a safety ceiling above what that time reads. Pure so it can be unit-tested.
+    /// each frame until its deadline); the node count is a safety ceiling above what that time reads. At the levels with the 3D
+    /// scene the same walk also reads the scene (each node it takes that has a renderer or a world-space canvas gives its box in
+    /// the same visit), so one budget limits both and a cut cuts both at the same place. Pure so it can be unit-tested.
     /// </summary>
     public sealed class ManagedViewBudget
     {
         /// <summary>
         /// The node ceiling: the most nodes one tree holds, the root and the scene nodes included. It is not what stops a tree on today's
-        /// phones (the deadline is: in its 150 ms an iPhone XS reads about 1650 to 8000 nodes of a big scene, a HONOR WOD-LX1 about 650 to
-        /// 900), it bounds what a capture can cost where time does not: a faster phone, a scene of very cheap objects, the level without
-        /// the 3D scene (250 ms). Each node was about 1 KB of managed memory while the reply was built (about half of it now: DESIGN.md, "The capture's write path") and 100 to 115 characters of JSON
+        /// phones (the deadline is: in its window an iPhone XS reads several thousand nodes of a big scene, a HONOR WOD-LX1 about 650 to
+        /// 1000), it bounds what a capture can cost where time does not: a faster phone, a scene of very cheap objects. Each node was about
+        /// 1 KB of managed memory while the reply was built (about half of it now: DESIGN.md, "The capture's write path") and 100 to 115 characters of JSON
         /// (more with names), so the ceiling kept one tree near 8 MB of transient heap and 0.8 to 0.9 MB of reply, the size the 3D scene block's
         /// own limits already allow (<see cref="ManagedViewSceneJson.DefaultMaxObjects"/>). Until the walk became time-sliced and the
         /// JSON moved to a worker the cap was 1500 and it was what kept the main thread's one block short; it then cut trees that had
@@ -51,36 +53,21 @@ namespace Bugsee.WrapperPolicy
         readonly int _maxNodes;
         readonly int _maxDepth;
         readonly Func<bool> _expired;
-        readonly Func<bool> _sceneExpired;
-        readonly Func<bool> _wholeWindowExpired;
-        bool _wholeWindow;
         int _taken;
 
-        /// <param name="expired">When the tree's share of the time is spent (the walk stops taking nodes).</param>
-        /// <param name="sceneExpired">When the whole snapshot's time is spent: the 3D scene is read between the two. Null: the same as <paramref name="expired"/>.</param>
+        /// <param name="expired">When the walk's time is spent (it stops taking nodes): the tree's and, at the levels with the 3D scene, the scene's, which is read in the same walk.</param>
         public ManagedViewBudget(
-            int maxNodes = DefaultMaxNodes, int maxDepth = DefaultMaxDepth, Func<bool> expired = null, Func<bool> sceneExpired = null,
-            SceneGraphCapture level = SceneGraphCaptureOption.Default, Func<bool> wholeWindowExpired = null)
+            int maxNodes = DefaultMaxNodes, int maxDepth = DefaultMaxDepth, Func<bool> expired = null,
+            SceneGraphCapture level = SceneGraphCaptureOption.Default)
         {
-            _wholeWindowExpired = wholeWindowExpired;
             _maxNodes = maxNodes;
             _maxDepth = maxDepth;
             _expired = expired;
-            _sceneExpired = sceneExpired ?? expired;
             Level = level;
         }
 
         /// <summary>What the capture sends: the walk reads the 3D scene only for the <c>Scene</c> levels, reads names only for the <c>WithNames</c> levels, and computes boxes for the secure-rectangle test for any level above <c>None</c>.</summary>
         public SceneGraphCapture Level { get; }
-
-        /// <summary>
-        /// The 3D scene has nothing to read (no enabled camera), so the tree keeps the window it has without a scene (the
-        /// <c>wholeWindowExpired</c> deadline). Call before the first node is taken.
-        /// </summary>
-        public void KeepWholeTreeWindow() { if (_wholeWindowExpired != null) _wholeWindow = true; }
-
-        /// <summary>True once the time for the 3D scene read is spent.</summary>
-        public bool SceneExpired => _sceneExpired != null && _sceneExpired();
 
         /// <summary>True once something was left out because of the budget.</summary>
         public bool Truncated { get; private set; }
@@ -104,12 +91,7 @@ namespace Bugsee.WrapperPolicy
             }
         }
 
-        // The tree's deadline: the shorter one that leaves the scene its share, or the whole window when the scene has nothing to read.
-        bool TimeSpent()
-        {
-            var expired = _wholeWindow ? _wholeWindowExpired : _expired;
-            return expired != null && expired();
-        }
+        bool TimeSpent() => _expired != null && _expired();
 
         /// <summary>Takes one node at <paramref name="depth"/> (the root is 1), or records that the budget cut it off.</summary>
         public bool TryTake(int depth)
@@ -126,7 +108,7 @@ namespace Bugsee.WrapperPolicy
 
         /// <summary>
         /// <see cref="TryTake"/> for the node <see cref="IsExhausted"/> was just asked about and answered false for: the clock was read
-        /// for this node a moment ago and is not read a second time (the walk asks both for every node; the deadline is 150 to 250 ms and the two
+        /// for this node a moment ago and is not read a second time (the walk asks both for every node; the deadline is 250 to 290 ms and the two
         /// reads are microseconds apart). The node count and the depth are checked as in <see cref="TryTake"/>.
         /// </summary>
         public bool TryTakeAfterCheck(int depth)
@@ -548,39 +530,30 @@ namespace Bugsee.WrapperPolicy
     {
         /// <summary>The SDK gives up 500 ms after the request; a walk that starts later than this cannot be used.</summary>
         public const long MaxQueueDelayMs = 250;
-        /// <summary>From the request: the main thread stops reading the tree (or, without a 3D scene, the whole snapshot; a read cut short says so).</summary>
+        /// <summary>From the request, at the levels without the 3D scene (<c>Structure</c>, <c>StructureWithNames</c>): the main thread stops reading the tree (a read cut short says so).</summary>
         public const long SnapshotDeadlineMs = 250;
         /// <summary>
-        /// From the request, when the capture also reads the 3D scene: the main thread stops reading the tree and starts the scene (what the tree
-        /// did not reach is the scene read's to walk). Without it a slow state (a debug build, a cold start, 25 to 150 ms frames, 5% of each
-        /// frame for the walk) spends the whole <see cref="SnapshotDeadlineMs"/> on a few dozen nodes and the scene gets nothing: AU-377 and
-        /// AU-379..381 showed 46..134 nodes and 0 or 1 scene objects. A tree that is done sooner is not affected.
+        /// From the request, at the levels with the 3D scene: the main thread stops the walk, which reads the tree and the scene in one pass
+        /// (a node's box is read in the visit that adds the node). Until the walk became one pass the tree stopped at 150 ms and a separate
+        /// read of the scene had until this deadline (AU-377 and AU-379..381: a slow state spent the whole window on the tree and the scene got
+        /// nothing); the one walk has the whole window, and a scene object is read wherever the walk is when its node is read.
         /// </summary>
-        public const long TreeWithSceneDeadlineMs = 150;
-        /// <summary>
-        /// Main-thread time the tree gets when the walk is finished in one go because the app pauses (<see cref="ManagedViewCaptureEngine.Flush"/>):
-        /// the one read no frame slices, so the only one the node count used to keep short (1500 nodes: about 22 ms on a HONOR WOD-LX1, 7 ms
-        /// on an iPhone XS). With the ceiling raised it would hold the main thread until the ceiling or the tree's deadline on a big scene (97 ms
-        /// for 8000 nodes on the HONOR, measured with the sample's unsliced captures, not at a pause); this keeps the tree's part of a pause
-        /// about as long as it was on a slow phone and lets a fast one read several thousand nodes. The 3D scene read that follows the tree
-        /// in the same call is not limited by this (it has its own deadline, as before).
-        /// </summary>
-        public const double FlushTreeMs = 25;
-        /// <summary>The tree gets at least this long from its first read, unless the request waited so long that <see cref="SnapshotDeadlineMs"/> comes first (see <see cref="TreeEndWithSceneMs"/>).</summary>
-        public const long TreeMinWithSceneMs = 100;
+        public const long SnapshotWithSceneDeadlineMs = 290;
+
+        /// <summary>From the request: when the main thread stops the walk at <paramref name="level"/> (<see cref="SnapshotWithSceneDeadlineMs"/> with the 3D scene, <see cref="SnapshotDeadlineMs"/> without).</summary>
+        public static long SnapshotDeadline(SceneGraphCapture level) =>
+            SceneGraphCaptureOption.SendsPositions(level) ? SnapshotWithSceneDeadlineMs : SnapshotDeadlineMs;
 
         /// <summary>
-        /// From the request: when the tree stops if the scene is read too, given how long the request waited before the walk's first read (a slow
-        /// frame queues it up to <see cref="MaxQueueDelayMs"/>). <see cref="TreeWithSceneDeadlineMs"/>, but never less than
-        /// <see cref="TreeMinWithSceneMs"/> after the first read and never more than <see cref="SnapshotDeadlineMs"/>.
+        /// Main-thread time the walk gets when it is finished in one go because the app pauses (<see cref="ManagedViewCaptureEngine.Flush"/>):
+        /// the one read no frame slices, so the only one the node count used to keep short (1500 nodes: about 22 ms on a HONOR WOD-LX1, 7 ms
+        /// on an iPhone XS). With the ceiling raised it would hold the main thread until the ceiling or the walk's deadline on a big scene (97 ms
+        /// for 8000 nodes on the HONOR, measured with the sample's unsliced captures, not at a pause); this keeps the walk's part of a pause
+        /// about as long as it was on a slow phone and lets a fast one read several thousand nodes. It limits the whole walk: the 3D scene is
+        /// read in the same visits as the tree, so it is cut where the tree is.
         /// </summary>
-        public static long TreeEndWithSceneMs(double waitedMs) =>
-            Math.Min(SnapshotDeadlineMs, Math.Max(TreeWithSceneDeadlineMs, (long)Math.Ceiling(Math.Max(0, waitedMs)) + TreeMinWithSceneMs));
-        /// <summary>
-        /// From the request, when the capture also reads the 3D scene: the main thread stops reading it. The scene starts when the tree is
-        /// done or at <see cref="TreeWithSceneDeadlineMs"/>, and has until this deadline.
-        /// </summary>
-        public const long SceneReadDeadlineMs = 290;
+        public const double FlushTreeMs = 25;
+
         /// <summary>From the request: the worker stops converting the scene, which leaves the rest of the write window to the tree.</summary>
         public const long SceneBuildDeadlineMs = 340;
         /// <summary>From the request: the worker stops writing nodes (the JSON says it is truncated).</summary>

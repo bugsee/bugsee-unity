@@ -449,6 +449,15 @@ namespace Bugsee.Sample
                             ReadE2EValue("bugsee_vh_check_writer", "BUGSEE_E2E_VH_CHECK_WRITER") == "1"));
                     }
                     break;
+                case "vhscalepause":
+                    // Times what a pause of the player does to a running capture (the one read no frame slices): for each N of bugsee_vh_counts
+                    // (default 1,5000: the sample's own world with one synthetic object, then 5000) the rest of the walk is read at once, as on a pause.
+                    if (_e2ePhase == 0 && _e2eTimer >= 5f && (Bugsee.IsLaunched || _e2eTimer >= 60f))
+                    {
+                        _e2ePhase = 99;
+                        StartCoroutine(VhScaleE2E.RunPause(VhScaleE2E.ParseCounts(ReadE2EValue("bugsee_vh_counts", "BUGSEE_E2E_VH_COUNTS"), new[] { 1, 5000 })));
+                    }
+                    break;
                 case "vhscaleupload":
                     // Builds a synthetic scene of N objects (bugsee_vh_counts, default 2000,5000,20000) in front of the main camera for each N and uploads
                     // one manual report titled e2e-vhscale-<N>-<runId>, to open the stored view tree and its scene block in the web viewer.

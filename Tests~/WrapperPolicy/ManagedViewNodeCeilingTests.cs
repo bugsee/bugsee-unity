@@ -129,8 +129,6 @@ namespace Bugsee.WrapperPolicy.Tests
                 Assert.That(new ManagedViewIdSet(0).Capacity, Is.EqualTo(ManagedViewIdSet.MinSlots));
             }
 
-            Assert.That(ManagedViewSnapshotSizing.FeedCapacity(0, Ceiling), Is.EqualTo(ManagedViewSnapshotSizing.MinFeedCapacity));
-            Assert.That(ManagedViewSnapshotSizing.FeedCapacity(100, Ceiling), Is.EqualTo(ManagedViewSnapshotSizing.MinFeedCapacity));
         }
 
         [Test]
@@ -139,8 +137,6 @@ namespace Bugsee.WrapperPolicy.Tests
             Assert.That(ManagedViewSnapshotSizing.Capacity(1731, Ceiling), Is.EqualTo(1731 + 1731 / 8), "the sample's scene: its size and an eighth");
             Assert.That(ManagedViewSnapshotSizing.Capacity(Ceiling + 2, Ceiling), Is.EqualTo(Ceiling + 2), "never above the ceiling, the root and a scene node");
             Assert.That(ManagedViewSnapshotSizing.Capacity(int.MaxValue, Ceiling), Is.EqualTo(Ceiling + 2));
-            Assert.That(ManagedViewSnapshotSizing.FeedCapacity(1270, Ceiling), Is.EqualTo(1270 + 1270 / 8));
-            Assert.That(ManagedViewSnapshotSizing.FeedCapacity(int.MaxValue, Ceiling), Is.EqualTo(Ceiling));
             // A snapshot sized for the biggest tree: what the main thread holds while the walk runs.
             var biggest = new ManagedViewSnapshot(ManagedViewSnapshotSizing.Capacity(Ceiling + 2, Ceiling));
             Assert.That(biggest.AllocatedBytes, Is.EqualTo((Ceiling + 2L) * (ManagedViewSnapshot.BytesPerSlot + 16)));

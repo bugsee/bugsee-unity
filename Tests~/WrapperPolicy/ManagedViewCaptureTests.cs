@@ -603,18 +603,18 @@ namespace Bugsee.WrapperPolicy.Tests
 
         // ---- the node ceiling and the pause ----
 
-        // An engine over a walk that asks the real budget for every node, as the walker does: `MsPerNode` of the clock per node read.
+        // An engine over a walk that asks the real budget for every node, as the walker does: `MsPerNode` of the clock per node read. With
+        // `SceneEvery` above 0 the walk also reads the 3D scene as the walker does, in the same visits: every SceneEvery-th node gets its
+        // scene object (under its own id) when it is added, and nowhere else.
         sealed class BudgetRig
         {
             public double Now = 1000;
             public double MsPerNode = 0.01;
             public int SceneNodes = 100000;
-            /// <summary>Above 0: the walk also reads a 3D scene of this many units after the tree (each costs <see cref="MsPerNode"/>), until the budget's scene deadline.</summary>
-            public int SceneUnits;
-            public int SceneUnitsRead;
-            public double TreeEndedAt;
-            /// <summary>The walk finds no camera, as the walker does at a level with the 3D scene and nothing to read: the tree keeps its whole 250 ms.</summary>
-            public bool NoCamera;
+            /// <summary>Above 0 (with a level that has the 3D scene): every this many nodes one has a scene object, read in its visit.</summary>
+            public int SceneEvery;
+            public int SceneObjectsRead;
+            public double WalkEndedAt;
             /// <summary>What every read of the clock costs (0: the clock stands still unless a node is read).</summary>
             public double ClockStepMs;
             public ManagedViewBudget Budget;
@@ -629,21 +629,33 @@ namespace Bugsee.WrapperPolicy.Tests
             sealed class Source : IManagedViewSource
             {
                 readonly BudgetRig _rig;
+                readonly bool _scene;
                 int _left;
-                int _units;
-                bool _treeDone;
-                public Source(BudgetRig rig)
+                bool _done;
+                public Source(BudgetRig rig, ManagedViewBudget budget)
                 {
                     _rig = rig;
                     _left = rig.SceneNodes;
-                    _units = rig.SceneUnits;
                     rig.Snap = new ManagedViewSnapshot(4);
-                    if (rig.SceneUnits > 0) rig.Snap.Scene = new ManagedViewSceneSnapshot();
+                    _scene = rig.SceneEvery > 0 && SceneGraphCaptureOption.SendsPositions(budget.Level);
+                    if (_scene)
+                    {
+                        rig.Snap.Scene = new ManagedViewSceneSnapshot();
+                        // A camera at the origin looking along +Z (Unity's worldToCameraMatrix flips Z) with Matrix4x4.Perspective(60, 1, 0.3, 1000).
+                        var view = new float[] { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1 };
+                        var t = Math.Tan(60 * Math.PI / 360);
+                        var projection = new float[16];
+                        projection[0] = (float)(1 / t); projection[5] = (float)(1 / t);
+                        projection[10] = (float)(-1000.3 / 999.7); projection[11] = (float)(-2 * 1000 * 0.3 / 999.7); projection[14] = -1;
+                        rig.Snap.Scene.AddCamera(1, new float[7] { 0, 0, 0, 0, 0, 0, 1 }, view, projection, 0.3f, 1000f, 0f, new float[] { 0, 0, 1, 1 }, -1, true, false, false);
+                    }
                     rig.Snap.Add(ManagedViewSnapshot.NoParent, 0, null, "UnityPlayer", null);
                     rig.Snap.SetBounds(0, 0, 0, 100, 100);
-                    if (rig.NoCamera) rig.Budget.KeepWholeTreeWindow();
                     rig.Budget.TryTake(1);
                 }
+
+                // A 1 m box five metres in front of the camera.
+                static float[] Ahead() => new float[] { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 5, 0, 0, 0, 1 };
 
                 public ManagedViewSnapshot Snapshot => _rig.Snap;
 
@@ -660,23 +672,19 @@ namespace Bugsee.WrapperPolicy.Tests
                         }
 
                         _left--;
-                        _rig.Snap.Add(0, 10 + _rig.Snap.Count, null, "Node", null);
+                        var node = _rig.Snap.Add(0, 10 + _rig.Snap.Count, null, "Node", null);
+                        if (_scene && node % _rig.SceneEvery == 0)
+                        {
+                            _rig.Snap.AddSceneObject(node, SceneObjectKind.Mesh, 0, 0, Ahead(), 0, 0, 0, 1, 1, 1);
+                            _rig.SceneObjectsRead++;
+                        }
+
                         _rig.Now += _rig.MsPerNode;
                         if (sliceExpired()) return false;
                     }
 
-                    if (!_treeDone) { _treeDone = true; _rig.TreeEndedAt = _rig.Now; }
-                    _rig.Snap.TreeComplete = true;
-                    // the 3D scene, as the walker reads it: one unit per step until it is done or its own deadline passes
-                    while (_units > 0)
-                    {
-                        if (_rig.Budget.SceneExpired) { _rig.Snap.Scene.Incomplete = true; break; }
-                        _units--;
-                        _rig.SceneUnitsRead++;
-                        _rig.Now += _rig.MsPerNode;
-                        if (sliceExpired()) return false;
-                    }
-
+                    if (!_done) { _done = true; _rig.WalkEndedAt = _rig.Now; }
+                    if (!_rig.TreeCut) _rig.Snap.TreeComplete = true;
                     return true;
                 }
 
@@ -686,13 +694,34 @@ namespace Bugsee.WrapperPolicy.Tests
             public BudgetRig()
             {
                 Engine = new ManagedViewCaptureEngine(
-                    () => { var now = Now; Now += ClockStepMs; return now; }, Worker.Add, (d, a) => new Rig.Disposable(), b => { Budget = b; return new Source(this); }, s => { }, () => SliceMs, Stats.Add);
+                    () => { var now = Now; Now += ClockStepMs; return now; }, Worker.Add, (d, a) => new Rig.Disposable(), b => { Budget = b; return new Source(this, b); }, s => { }, () => SliceMs, Stats.Add);
             }
 
             public void Ask(SceneGraphCapture level = SceneGraphCapture.Structure) =>
                 Engine.Submit(new ManagedViewRequests.Once(Replies.Add), Now, () => 1f, false, level);
 
             public void RunWorker() { var w = Worker.ToArray(); Worker.Clear(); foreach (var a in w) a(); }
+        }
+
+        // Every id in the scene block of a reply is the id of a node of its tree (specs: sdk/viewtree-scene, rule 10).
+        static void AssertEverySceneObjectHasANode(string json)
+        {
+            using (var doc = System.Text.Json.JsonDocument.Parse(json))
+            {
+                var ids = new HashSet<string>();
+                var stack = new Stack<System.Text.Json.JsonElement>();
+                stack.Push(doc.RootElement);
+                while (stack.Count > 0)
+                {
+                    var n = stack.Pop();
+                    ids.Add(n.GetProperty("id").GetString());
+                    if (n.TryGetProperty("subitems", out var kids)) foreach (var k in kids.EnumerateArray()) stack.Push(k);
+                }
+
+                if (!doc.RootElement.TryGetProperty("scene", out var scene)) return;
+                foreach (var o in scene.GetProperty("objects").EnumerateArray())
+                    Assert.That(ids.Contains(o.GetProperty("id").GetString()), Is.True, "scene object " + o.GetProperty("id").GetString() + " has a node");
+            }
         }
 
         [Test]
@@ -754,6 +783,8 @@ namespace Bugsee.WrapperPolicy.Tests
             rig.RunWorker();
             Assert.That(rig.Replies[0], Does.Contain("\"truncated\":true"));
             Assert.That(rig.Stats[0].Truncated, Is.True);
+            Assert.That(rig.Stats[0].FlushMs, Is.EqualTo(held).Within(1e-9), "the pause's read is reported apart");
+            Assert.That(rig.Stats[0].MainMs, Is.GreaterThan(rig.Stats[0].FlushMs), "and is part of the walk's main-thread time");
         }
 
         [Test]
@@ -769,44 +800,77 @@ namespace Bugsee.WrapperPolicy.Tests
         }
 
         [Test]
-        public void APauseAtASceneLevelLimitsTheTreeAndLeavesTheSceneReadItsOwnDeadline()
+        public void AMeasurementCanGiveAPauseAnotherShare()
         {
-            // The tree is cut 25 ms into the pause; the scene read that follows in the same call is not shortened: a scene too big to
-            // finish runs to its 290 ms from the request, as it did before the limit existed.
-            var big = new BudgetRig { MsPerNode = 0.015, SceneUnits = 1000000 };
+            var rig = new BudgetRig { MsPerNode = 0.015 };
+            rig.Engine.FlushTreeMs = 60;
+            rig.Ask();
+            rig.Engine.Pump();
+            var before = rig.Now;
+            rig.Engine.Flush();
+            Assert.That(rig.Now - before, Is.GreaterThanOrEqualTo(60).And.LessThan(61));
+            rig.Engine.FlushTreeMs = 0; // what the diagnostics override holds when no measurement runs: the pause's own share
+            rig.RunWorker();
+            rig.Ask();
+            rig.Engine.Pump();
+            before = rig.Now;
+            rig.Engine.Flush();
+            Assert.That(rig.Now - before, Is.GreaterThanOrEqualTo(ManagedViewRequests.FlushTreeMs).And.LessThan(ManagedViewRequests.FlushTreeMs + 1));
+        }
+
+        [Test]
+        public void APauseAtASceneLevelLimitsTheWholeWalk_AndTheSceneIsCutWhereTheTreeIs()
+        {
+            // The tree and the 3D scene are one walk: the pause's 25 ms are all the main thread gives, and what the walk did not reach is
+            // missing from both (before, the tree was cut at 25 ms and a second read of the scene went on to 290 ms from the request).
+            var big = new BudgetRig { MsPerNode = 0.015, SceneEvery = 3 };
             big.Ask(SceneGraphCapture.Scene);
             big.Engine.Pump();
             var before = big.Now;
             big.Engine.Flush();
             Assert.That(big.TreeCut, Is.True);
-            Assert.That(big.TreeEndedAt - before, Is.GreaterThanOrEqualTo(ManagedViewRequests.FlushTreeMs).And.LessThan(ManagedViewRequests.FlushTreeMs + 1));
-            Assert.That(big.Now - 1000, Is.GreaterThan(ManagedViewRequests.SceneReadDeadlineMs).And.LessThan(ManagedViewRequests.SceneReadDeadlineMs + 1), "the scene read ran to its own deadline");
-            Assert.That(big.Snap.Scene.Incomplete, Is.True);
+            Assert.That(big.Now - before, Is.GreaterThanOrEqualTo(ManagedViewRequests.FlushTreeMs).And.LessThan(ManagedViewRequests.FlushTreeMs + 1));
+            Assert.That(big.WalkEndedAt - before, Is.LessThan(ManagedViewRequests.FlushTreeMs + 1));
+            Assert.That(big.SceneObjectsRead, Is.EqualTo((big.Snap.Count - 1) / 3), "a scene object for every third node read, and none beyond");
             Assert.That(big.Worker.Count, Is.EqualTo(1));
+            big.RunWorker();
+            Assert.That(big.Snap.Scene.Incomplete, Is.True, "the worker marks the scene cut where the tree is");
+            var reply = big.Replies[0];
+            Assert.That(reply, Does.Contain("\"truncated\":true"));
+            using (var doc = System.Text.Json.JsonDocument.Parse(reply))
+            {
+                var scene = doc.RootElement.GetProperty("scene");
+                Assert.That(scene.GetProperty("truncated").GetBoolean(), Is.True, "the scene says it is cut, as the tree does");
+                Assert.That(scene.TryGetProperty("objects_qualified", out _), Is.False, "how many qualified is not known");
+            }
 
-            // A scene that is read quickly: the pause is the tree's 25 ms and the scene's own time.
-            var small = new BudgetRig { MsPerNode = 0.015, SceneUnits = 200 };
+            AssertEverySceneObjectHasANode(reply);
+
+            // A scene read whole inside the pause's share: nothing is cut, in the tree or in the scene.
+            var small = new BudgetRig { MsPerNode = 0.015, SceneEvery = 2, SceneNodes = 200 };
             small.Ask(SceneGraphCapture.Scene);
             small.Engine.Pump();
             before = small.Now;
             small.Engine.Flush();
-            Assert.That(small.TreeCut, Is.True);
-            Assert.That(small.SceneUnitsRead, Is.EqualTo(200));
-            Assert.That(small.Now - before, Is.EqualTo(ManagedViewRequests.FlushTreeMs + 200 * small.MsPerNode).Within(0.1));
-            Assert.That(small.Snap.Scene.Incomplete, Is.False);
+            Assert.That(small.TreeCut, Is.False);
+            Assert.That(small.SceneObjectsRead, Is.EqualTo(100));
+            Assert.That(small.Now - before, Is.LessThan(ManagedViewRequests.FlushTreeMs));
+            small.RunWorker();
+            Assert.That(small.Replies[0], Does.Not.Contain("\"truncated\":true"));
+            AssertEverySceneObjectHasANode(small.Replies[0]);
         }
 
         [Test]
-        public void APauseLimitsTheTreeThatKeptItsWholeWindowToo()
+        public void WithTheSceneTheOneWalkReadsPastTheOldSplitToItsDeadline()
         {
-            // A level with the 3D scene and no camera: the tree's deadline is the whole window's (250 ms), a different clock check from the
-            // one the scene split uses. Sliced, it reads past 150 ms; at a pause it gets the same 25 ms.
-            var sliced = new BudgetRig { MsPerNode = 0.05, NoCamera = true };
+            // The tree used to stop at 150 ms so that a separate scene read had until 290 ms. Now the walk has the whole window for both.
+            var sliced = new BudgetRig { MsPerNode = 0.05, SceneEvery = 4 };
             sliced.Ask(SceneGraphCapture.Scene);
             while (sliced.Now - 1000 < 180) { sliced.Engine.Pump(); sliced.Now += 16.7 - sliced.SliceMs; }
-            Assert.That(sliced.TreeCut, Is.False, "no scene to leave time for: the tree is still reading after 150 ms");
+            Assert.That(sliced.TreeCut, Is.False, "the walk is still reading after the 150 ms the split cut the tree at");
+            Assert.That(sliced.SceneObjectsRead, Is.GreaterThan(0), "and it has been reading the scene all along");
 
-            var rig = new BudgetRig { MsPerNode = 0.015, NoCamera = true };
+            var rig = new BudgetRig { MsPerNode = 0.015, SceneEvery = 4 };
             rig.Ask(SceneGraphCapture.Scene);
             rig.Engine.Pump();
             var before = rig.Now;
@@ -816,52 +880,68 @@ namespace Bugsee.WrapperPolicy.Tests
         }
 
         [Test]
-        public void APauseNearTheTreesDeadlineStopsTheTreeAtTheDeadline()
+        public void APauseNearTheWalksDeadlineStopsTheWalkAtTheDeadline()
         {
-            // Some 130 ms into a capture with a scene the tree has less than 25 ms left of its 150: the pause does not extend it.
-            var rig = new BudgetRig { MsPerNode = 0.05, SceneUnits = 10 };
+            // Some 280 ms into a capture with the scene the walk has less than 25 ms left of its 290: the pause does not extend it.
+            var rig = new BudgetRig { MsPerNode = 0.05, SceneEvery = 5 };
             rig.Ask(SceneGraphCapture.Scene);
-            while (rig.Now - 1000 < 120) { rig.Engine.Pump(); rig.Now += 16.7 - rig.SliceMs; }
-            Assert.That(rig.Now - 1000, Is.GreaterThan(ManagedViewRequests.TreeWithSceneDeadlineMs - ManagedViewRequests.FlushTreeMs).And.LessThan(ManagedViewRequests.TreeWithSceneDeadlineMs));
+            while (rig.Now - 1000 < 270) { rig.Engine.Pump(); rig.Now += 16.7 - rig.SliceMs; }
+            Assert.That(rig.Now - 1000, Is.GreaterThan(ManagedViewRequests.SnapshotWithSceneDeadlineMs - ManagedViewRequests.FlushTreeMs).And.LessThan(ManagedViewRequests.SnapshotWithSceneDeadlineMs));
             Assert.That(rig.TreeCut, Is.False);
             rig.Engine.Flush();
             Assert.That(rig.TreeCut, Is.True);
-            Assert.That(rig.TreeEndedAt - 1000, Is.GreaterThan(ManagedViewRequests.TreeWithSceneDeadlineMs).And.LessThan(ManagedViewRequests.TreeWithSceneDeadlineMs + 0.2));
+            Assert.That(rig.WalkEndedAt - 1000, Is.GreaterThan(ManagedViewRequests.SnapshotWithSceneDeadlineMs).And.LessThan(ManagedViewRequests.SnapshotWithSceneDeadlineMs + 0.2));
         }
 
         [Test]
-        public void APauseAfterTheTreeIsReadOnlyFinishesTheScene()
+        public void APauseAfterTheWalkIsDoneChangesNothing()
         {
-            var rig = new BudgetRig { MsPerNode = 0.01, SceneNodes = 30, SceneUnits = 5000 };
+            var rig = new BudgetRig { MsPerNode = 0.01, SceneNodes = 30, SceneEvery = 2 };
             rig.Ask(SceneGraphCapture.Scene);
-            rig.Engine.Pump(); // the tree (30 nodes) and the first units of the scene
-            Assert.That(rig.TreeCut, Is.False);
-            Assert.That(rig.SceneUnitsRead, Is.GreaterThan(0).And.LessThan(5000));
-            rig.Engine.Flush();
-            Assert.That(rig.TreeCut, Is.False, "a tree already read is not marked cut by a pause");
-            Assert.That(rig.Snap.AnyTruncated, Is.False);
-            Assert.That(rig.SceneUnitsRead, Is.EqualTo(5000));
+            rig.Engine.Pump(); // the whole walk (30 nodes, 15 scene objects), handed to the worker
             Assert.That(rig.Worker.Count, Is.EqualTo(1));
+            var before = rig.Now;
+            rig.Engine.Flush();
+            Assert.That(rig.Now, Is.EqualTo(before), "nothing is read at the pause");
+            Assert.That(rig.TreeCut, Is.False, "a walk already read is not marked cut by a pause");
+            Assert.That(rig.Snap.AnyTruncated, Is.False);
+            Assert.That(rig.SceneObjectsRead, Is.EqualTo(15));
+            rig.RunWorker();
+            Assert.That(rig.Stats[0].FlushMs, Is.EqualTo(0));
+            Assert.That(rig.Replies[0], Does.Not.Contain("\"truncated\":true"));
         }
 
         [Test]
-        public void AWalkThatFramesSliceStopsItsTreeAtTheSceneSplitNotAtThePauseLimit()
+        public void AWalkThatFramesSliceStopsAtItsDeadlineNotAtThePauseLimit()
         {
-            // Frames go on for longer than the pause's share: the tree is stopped by its own deadline, as before.
-            var rig = new BudgetRig { MsPerNode = 0.05 };
-            rig.Ask(SceneGraphCapture.Scene);
-            var cutAt = 0.0;
-            for (var frame = 0; frame < 100 && !rig.TreeCut; frame++)
+            // Frames go on for longer than the pause's share: the walk is stopped by its own deadline, 290 ms with the scene and 250 without (by
+            // the budget, or by the engine one frame before it when the next frame would come after it: either way the tree says it is cut).
+            foreach (var level in new[] { SceneGraphCapture.Scene, SceneGraphCapture.Structure })
             {
-                rig.Engine.Pump();
-                cutAt = rig.Now - 1000;
-                rig.Now += 16.7 - rig.SliceMs;
+                var rig = new BudgetRig { MsPerNode = 0.05, SceneEvery = 3 };
+                rig.Ask(level);
+                var endedAt = 0.0;
+                for (var frame = 0; frame < 100 && rig.Worker.Count == 0; frame++)
+                {
+                    rig.Engine.Pump();
+                    endedAt = rig.Now - 1000;
+                    rig.Now += 16.7 - rig.SliceMs;
+                }
+
+                var deadline = ManagedViewRequests.SnapshotDeadline(level);
+                Assert.That(rig.Worker.Count, Is.EqualTo(1));
+                Assert.That(rig.Snap.AnyTruncated, Is.True);
+                Assert.That(endedAt, Is.GreaterThan(deadline - 17).And.LessThan(deadline + 20), level + " stops at its deadline");
+                Assert.That(endedAt, Is.GreaterThan(200), level + ": not at the pause's 25 ms, nor at the old split's 150");
+                rig.RunWorker();
+                AssertEverySceneObjectHasANode(rig.Replies[0]);
             }
 
-            Assert.That(rig.TreeCut, Is.True);
-            Assert.That(cutAt, Is.GreaterThan(ManagedViewRequests.TreeWithSceneDeadlineMs).And.LessThan(ManagedViewRequests.TreeWithSceneDeadlineMs + 20),
-                "with a scene to read the tree still stops at its 150 ms");
-            Assert.That(ManagedViewRequests.FlushTreeMs, Is.LessThan(ManagedViewRequests.TreeWithSceneDeadlineMs));
+            Assert.That(ManagedViewRequests.SnapshotDeadline(SceneGraphCapture.Scene), Is.EqualTo(ManagedViewRequests.SnapshotWithSceneDeadlineMs));
+            Assert.That(ManagedViewRequests.SnapshotDeadline(SceneGraphCapture.SceneWithNames), Is.EqualTo(ManagedViewRequests.SnapshotWithSceneDeadlineMs));
+            Assert.That(ManagedViewRequests.SnapshotDeadline(SceneGraphCapture.Structure), Is.EqualTo(ManagedViewRequests.SnapshotDeadlineMs));
+            Assert.That(ManagedViewRequests.SnapshotDeadline(SceneGraphCapture.StructureWithNames), Is.EqualTo(ManagedViewRequests.SnapshotDeadlineMs));
+            Assert.That(ManagedViewRequests.FlushTreeMs, Is.LessThan(ManagedViewRequests.SnapshotDeadlineMs));
         }
 
         [Test]
@@ -869,7 +949,7 @@ namespace Bugsee.WrapperPolicy.Tests
         {
             // The time that decides whether a scene block is written (the tree's JSON must be done before the scene-build deadline) is taken
             // when the tree is written, not when the whole reply is.
-            var rig = new BudgetRig { SceneNodes = 40, SceneUnits = 5 };
+            var rig = new BudgetRig { SceneNodes = 40, SceneEvery = 8 };
             rig.Ask(SceneGraphCapture.Scene);
             rig.Engine.Pump();
             Assert.That(rig.Worker.Count, Is.EqualTo(1));

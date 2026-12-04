@@ -58,9 +58,15 @@ namespace Bugsee.WrapperPolicy
         public bool SceneTruncated;
         public int SceneChars;
         public double SceneWorkerMs;
-        /// <summary>Main-thread time of the scene read alone (the rest of <see cref="MainMs"/> is the tree).</summary>
+        /// <summary>
+        /// Main-thread time the walk spent reading the 3D scene: the cameras at its start and end and the scene objects in the visits of the
+        /// nodes that have one (part of <see cref="MainMs"/>; the scene is read in the same walk as the tree).
+        /// </summary>
         public double SceneMainMs;
+        /// <summary>Nodes the walk visited for the scene (the tree's nodes), and renderers it looked at.</summary>
         public int SceneUnits, SceneRenderers;
+        /// <summary>Main-thread time of the one unsliced read a pause makes (<see cref="ManagedViewCaptureEngine.Flush"/>), part of <see cref="MainMs"/>; 0 when no pause finished the walk.</summary>
+        public double FlushMs;
         /// <summary>How many requests this reply answered (a request made while a capture ran joins it).</summary>
         public int Requests = 1;
         /// <summary>True when a JSON was given; false when the reply was null.</summary>
@@ -117,6 +123,12 @@ namespace Bugsee.WrapperPolicy
         /// </summary>
         public int MaxNodes = ManagedViewBudget.DefaultMaxNodes;
 
+        /// <summary>
+        /// Main thread: the main-thread time a pause gives the walk (<see cref="Flush"/>; <see cref="ManagedViewRequests.FlushTreeMs"/> unless
+        /// a measurement sets another; a value that is not above 0 means the default).
+        /// </summary>
+        public double FlushTreeMs = ManagedViewRequests.FlushTreeMs;
+
         /// <param name="nowMs">A monotonic clock in fractional ms, readable from any thread.</param>
         /// <param name="runWorker">Runs the action on a worker thread (the thread pool).</param>
         /// <param name="schedule">Runs the action on some thread after the given delay in ms; disposing the result cancels it.</param>
@@ -157,7 +169,7 @@ namespace Bugsee.WrapperPolicy
         /// <see cref="ManagedViewRequests.InlineMaxNodes"/> nodes the JSON is written and the reply given before returning, as the
         /// capture always did before: no timer, no hop, no silent mode. Anything bigger goes the asynchronous way.
         /// </param>
-        /// <param name="level">What the reply carries (<c>None</c> is answered by the caller, never submitted): the <c>Scene</c> levels share the walk's time between the tree and the scene.</param>
+        /// <param name="level">What the reply carries (<c>None</c> is answered by the caller, never submitted): at the <c>Scene</c> levels the walk reads the 3D scene with the tree, in the same visits, until <see cref="ManagedViewRequests.SnapshotWithSceneDeadlineMs"/>.</param>
         public void Submit(
             ManagedViewRequests.Once once, double askedAtMs, Func<float> pixelsPerNativeUnit, bool replyInlineIfSmall = false,
             SceneGraphCapture level = SceneGraphCaptureOption.Default)
@@ -180,37 +192,25 @@ namespace Bugsee.WrapperPolicy
             Job job = null;
             try
             {
-                // Without a scene the tree has the whole window. With one, the tree stops at TreeWithSceneDeadlineMs so the scene is guaranteed
-                // the time up to SceneReadDeadlineMs (a tree that is done sooner leaves it more).
-                var withScene = SceneGraphCaptureOption.SendsPositions(level);
-                var sceneDeadline = withScene ? ManagedViewRequests.SceneReadDeadlineMs : ManagedViewRequests.SnapshotDeadlineMs;
-                double treeEnd = ManagedViewRequests.SnapshotDeadlineMs;
-                // On the engine's clock: when a pause's unsliced read of the tree ends (Flush sets it; never, while frames slice the walk).
-                var flushTreeEnd = double.MaxValue;
-                var walkStarted = false;
+                // One walk reads the tree and, at the levels with the 3D scene, the scene (a node's box in the visit that adds the node), so one
+                // deadline limits both: a cut leaves out the same objects from the two.
+                var walkDeadline = ManagedViewRequests.SnapshotDeadline(level);
+                // On the engine's clock: when a pause's unsliced read of the walk ends (Flush sets it; never, while frames slice the walk).
+                var flushEnd = double.MaxValue;
                 var budget = new ManagedViewBudget(
                     maxNodes: MaxNodes > 0 ? MaxNodes : ManagedViewBudget.DefaultMaxNodes,
                     expired: () =>
                     {
-                        // Main thread. The first check is the walker's constructor taking the root (inside _begin, so after the request waited for the
-                        // main thread): a request that waited for a slow frame still gets its tree time.
-                        if (!walkStarted) { walkStarted = true; if (withScene) treeEnd = ManagedViewRequests.TreeEndWithSceneMs(_nowMs() - askedAtMs); }
                         var now = _nowMs();
-                        return now - askedAtMs > treeEnd || now > flushTreeEnd;
+                        return now - askedAtMs > walkDeadline || now > flushEnd;
                     },
-                    sceneExpired: () => _nowMs() - askedAtMs > sceneDeadline,
-                    level: level,
-                    wholeWindowExpired: () =>
-                    {
-                        var now = _nowMs();
-                        return now - askedAtMs > ManagedViewRequests.SnapshotDeadlineMs || now > flushTreeEnd;
-                    });
+                    level: level);
                 var source = _begin(budget);
                 float scale;
                 try { scale = pixelsPerNativeUnit != null ? pixelsPerNativeUnit() : 1f; }
                 catch (Exception) { scale = 1f; }
                 source.Snapshot.PixelsPerNativeUnit = scale;
-                job = new Job(this, once, askedAtMs, source, level) { LimitTree = end => flushTreeEnd = end };
+                job = new Job(this, once, askedAtMs, source, level) { LimitWalk = end => flushEnd = end };
                 _active = job;
             }
             catch (Exception ex)
@@ -275,7 +275,7 @@ namespace Bugsee.WrapperPolicy
                 // the worker gets the time that is left, instead of the hand-off happening past the write deadline (the reply would be cut
                 // to nothing, or answered null by the timer).
                 // sincePump is a frame only once a slice has run: before that it is the time the request waited for the main thread.
-                var walkEnd = job.Source.Snapshot.Scene != null ? ManagedViewRequests.SceneReadDeadlineMs : ManagedViewRequests.SnapshotDeadlineMs;
+                var walkEnd = ManagedViewRequests.SnapshotDeadline(job.Level);
                 if (inlineSmall || job.Slices < 2 || started + sincePump - job.AskedAt <= walkEnd) return;
                 var snapshot = job.Source.Snapshot;
                 if (snapshot.Count > 0 && !snapshot.TreeComplete) snapshot.SetTruncated(0);
@@ -309,18 +309,17 @@ namespace Bugsee.WrapperPolicy
         /// Main thread: the app is pausing (a manual report opens a native screen, which pauses the player), so no further frame comes
         /// to pump the walk. The rest of it is read now, in one go and still bounded by the walk's budget and deadline, and handed to
         /// the worker, whose thread pool keeps running while the player is paused: the tree reaches the report that caused the pause.
-        /// This is the one read that is not sliced, so the tree gets at most <see cref="ManagedViewRequests.FlushTreeMs"/> of it: the node
-        /// ceiling no longer keeps it short, and a big tree must not hold the main thread at a pause for the rest of the tree's window.
-        /// A tree stopped there is cut like one stopped by its deadline (the nodes say so, and the 3D scene read takes over from that point).
-        /// Only the tree is limited: at the levels with the 3D scene, the scene read that follows in the same call still runs until it is
-        /// done or its own deadline (<see cref="ManagedViewRequests.SceneReadDeadlineMs"/> from the request), as it did before.
+        /// This is the one read that is not sliced, so the walk gets at most <see cref="ManagedViewRequests.FlushTreeMs"/> of it: the node
+        /// ceiling no longer keeps it short, and a big tree must not hold the main thread at a pause for the rest of the walk's window.
+        /// A walk stopped there is cut like one stopped by its deadline (the nodes say so, and so does the 3D scene, which the same walk reads:
+        /// the scene objects of the nodes it did not reach are left out with them).
         /// </summary>
         public void Flush()
         {
             var job = _active;
             if (job == null || job.IsSettled || job.Handed) return;
             var started = _nowMs();
-            job.LimitTree?.Invoke(started + ManagedViewRequests.FlushTreeMs);
+            job.LimitWalk?.Invoke(started + (FlushTreeMs > 0 ? FlushTreeMs : ManagedViewRequests.FlushTreeMs));
             bool done;
             try
             {
@@ -336,6 +335,7 @@ namespace Bugsee.WrapperPolicy
 
             var took = _nowMs() - started;
             job.MainMs += took;
+            job.FlushMs += took;
             job.Slices++;
             if (took > job.MaxSliceMs) job.MaxSliceMs = took;
             if (done) HandOff(job, false);
@@ -367,6 +367,8 @@ namespace Bugsee.WrapperPolicy
                 if (job.IsSettled) return;
                 var started = _nowMs();
                 job.WorkerStartMs = started - job.AskedAt;
+                // The tree and the 3D scene were read in one walk: where it left the tree out it left the scene out too.
+                snapshot.MarkSceneIncompleteWhereTreeIs();
                 job.SnapshotCapacity = snapshot.Capacity;
                 job.SnapshotBytes = snapshot.AllocatedBytes;
                 // Names and positions each need both: the walk says it read them and the level this capture was started for sends them
@@ -520,13 +522,13 @@ namespace Bugsee.WrapperPolicy
             public readonly Func<bool> SliceExpired;
             public readonly Func<bool> WriteExpired;
             public readonly Func<bool> SceneBuildExpired;
-            /// <summary>Main thread: sets the time (the engine's clock) after which the walk's budget takes no more tree nodes.</summary>
-            public Action<double> LimitTree;
+            /// <summary>Main thread: sets the time (the engine's clock) after which the walk's budget takes no more nodes.</summary>
+            public Action<double> LimitWalk;
             public double SliceLimit;
             public double LastPumpAt;
             public bool Handed;
             public int Slices;
-            public double MainMs, MaxSliceMs, WorkerMs;
+            public double MainMs, MaxSliceMs, WorkerMs, FlushMs;
             public double WorkerStartMs, TreeWrittenMs; // written by the worker before it settles
             public double HandOffMs;
             public int SnapshotCapacity;
@@ -621,7 +623,7 @@ namespace Bugsee.WrapperPolicy
 
                 _engine.Notify(new ManagedViewCaptureStats
                 {
-                    Nodes = Nodes, Chars = Chars, Secured = Secured, Slices = Slices, MainMs = MainMs, MaxSliceMs = MaxSliceMs,
+                    Nodes = Nodes, Chars = Chars, Secured = Secured, Slices = Slices, MainMs = MainMs, MaxSliceMs = MaxSliceMs, FlushMs = FlushMs,
                     WorkerMs = WorkerMs, TotalMs = _engine._nowMs() - AskedAt, Truncated = Truncated, Cut = Cut,
                     WorkerStartMs = WorkerStartMs, TreeWrittenMs = TreeWrittenMs, SnapshotCapacity = SnapshotCapacity, SnapshotBytes = SnapshotBytes,
                     BufferEstimate = BufferEstimate, BufferCapacity = BufferCapacity, BufferReused = BufferReused, ReplyCallMs = replyCallMs,
