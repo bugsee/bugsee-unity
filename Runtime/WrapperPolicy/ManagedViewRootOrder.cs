@@ -5,9 +5,10 @@ namespace Bugsee.WrapperPolicy
     /// <summary>
     /// The order the managed view walk goes down into the root objects' subtrees: the smallest first (by the number of transforms in the
     /// root object's hierarchy, <c>Transform.hierarchyCount</c> in Unity), the order they were added in among equals. The walk lists every
-    /// root object of every scene first (each gets its node), then descends; with this order a walk that its time or its node ceiling cuts
-    /// holds every small subtree whole and loses only the end of the biggest, instead of the first subtrees whole and nothing of the later
-    /// ones (the sample's 1274-node <c>FieldWorld</c> used to take a slow phone's whole window and leave out the player, the hills and the
+    /// root object of every scene first (each gets its node), then descends: root objects have priority over what is below them, and
+    /// smaller subtrees over bigger ones. So a walk that its time or its node ceiling cuts normally holds the small subtrees whole and loses
+    /// the end of the biggest, instead of the first subtrees whole and nothing of the later ones (nothing is guaranteed to fit: a budget spent
+    /// while the roots are listed leaves later roots out, one spent early in the descent cuts the subtree being read) (the sample's 1274-node <c>FieldWorld</c> used to take a slow phone's whole window and leave out the player, the hills and the
     /// pickups listed after it). Only the order between root objects changes: the children of every node are still visited in hierarchy
     /// order, so a tree read whole is the same tree.
     ///

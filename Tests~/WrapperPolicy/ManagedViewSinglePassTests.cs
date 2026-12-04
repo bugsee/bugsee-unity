@@ -81,7 +81,9 @@ namespace Bugsee.WrapperPolicy.Tests
                 order.Clear();
             }
 
-            Assert.That(GC.GetAllocatedBytesForCurrentThread() - before, Is.EqualTo(0), "no allocation per root object or per walk once it has the room");
+            // (a runtime may allocate a few bytes once, at a method's first tiered compilation: CI saw 24; a list that allocated per walk would
+            // take at least 100 x 512 bytes here)
+            Assert.That(GC.GetAllocatedBytesForCurrentThread() - before, Is.LessThan(256), "no allocation per root object or per walk once it has the room");
         }
 
         [Test]
@@ -480,6 +482,9 @@ namespace Bugsee.WrapperPolicy.Tests
             var deferredRoot = new HashSet<Obj>();
             var order = new ManagedViewRootOrder();
             var sceneIndex = 0;
+            var nextDeferred = 0;
+            var sorted = false;
+            var cut = false;      // the walker's _cut: the budget said it is exhausted
             var steps = 0;
             var slice = 0;
 
@@ -487,7 +492,7 @@ namespace Bugsee.WrapperPolicy.Tests
             {
                 if (o.Destroyed || !o.Active) return false;
                 if (!seen.Add(o.Id)) return false;
-                if (!budget.TryTakeAfterCheck(depth)) return true;
+                if (!budget.TryTakeAfterCheck(depth)) { if (budget.IsExhausted) cut = true; return true; }
                 var node = snapshot.Add(parent, o.Id, null, "X", null);
                 snapshot.SetBounds(node, 10, 10, 20, 20);
                 if (sceneObjects)
@@ -508,7 +513,7 @@ namespace Bugsee.WrapperPolicy.Tests
                     var started = false;
                     while (sceneIndex < world.Scenes.Count)
                     {
-                        if (budget.IsExhausted || !budget.TryTake(2)) { snapshot.SetTruncated(root); break; }
+                        if (budget.IsExhausted || !budget.TryTake(2)) { snapshot.SetTruncated(root); cut = true; break; }
                         var node = snapshot.Add(root, 100000000 + sceneIndex, "scene-" + sceneIndex, "Scene", null);
                         // (the scene frame holds the list as it was when the scene was listed)
                         stack.Add(new Open { Roots = new List<Obj>(world.Scenes[sceneIndex++]), Node = node, Depth = 2 });
@@ -517,11 +522,17 @@ namespace Bugsee.WrapperPolicy.Tests
                     }
 
                     if (started) continue;
-                    if (order.Count == 0) break;
-                    order.Sort();
-                    for (var i = order.Count - 1; i >= 0; i--) stack.Add(deferred[order.At(i)]);
-                    deferred.Clear();
-                    order.Clear();
+                    // the walker's PushDeferredRoots: one waiting subtree at a time, the smallest first; after a cut every waiting one is
+                    // marked, whether or not its object still exists
+                    if (nextDeferred >= order.Count) break;
+                    if (!sorted) { order.Sort(); sorted = true; }
+                    if (cut)
+                    {
+                        for (; nextDeferred < order.Count; nextDeferred++) snapshot.SetTruncated(deferred[order.At(nextDeferred)].Node);
+                        break;
+                    }
+
+                    stack.Add(deferred[order.At(nextDeferred++)]);
                     continue;
                 }
 
@@ -529,7 +540,7 @@ namespace Bugsee.WrapperPolicy.Tests
                 var f = stack[top];
                 if (f.Owner != null && f.Owner.Destroyed)
                 {
-                    if (f.Next > 0) snapshot.SetTruncated(f.Node);
+                    if (!deferredRoot.Contains(f.Owner) || f.Next > 0) snapshot.SetTruncated(f.Node);
                     stack.RemoveAt(top);
                     continue;
                 }
@@ -544,7 +555,7 @@ namespace Bugsee.WrapperPolicy.Tests
                 }
 
                 if (f.Next >= list.Count) { stack.RemoveAt(top); continue; }
-                if (budget.IsExhausted) { snapshot.SetTruncated(f.Node); stack.RemoveAt(top); continue; }
+                if (budget.IsExhausted) { snapshot.SetTruncated(f.Node); cut = true; stack.RemoveAt(top); continue; }
                 var child = list[f.Next++];
                 stack[top] = f;
                 var open = stack.Count;
@@ -597,6 +608,7 @@ namespace Bugsee.WrapperPolicy.Tests
                             if (to == pick || to.Destroyed || pick.Destroyed) break;
                             for (var up = to; up != null; up = all.FirstOrDefault(o => o.Children.Contains(up))) if (up == pick) return; // no cycle
                             foreach (var o in all) o.Children.RemoveAll(c => c == pick);
+                            foreach (var list in world.Scenes) list.Remove(pick); // (a root list the walk already copied keeps it, as Unity's does)
                             to.Children.Add(pick);
                             break;
                         default:
@@ -654,6 +666,30 @@ namespace Bugsee.WrapperPolicy.Tests
                 Assert.That(scene.GetProperty("objects_qualified").GetInt32(), Is.EqualTo(3), "the destroyed root's own box (read when it was listed), the kept root and its child");
                 Assert.That(scene.TryGetProperty("truncated", out _), Is.False);
             }
+        }
+
+        [Test]
+        public void AfterACutAWaitingRootObjectIsMarked_EvenWhenItWasDestroyedMeanwhile()
+        {
+            var world = new World();
+            world.Scenes.Add(new List<Obj>());
+            var a = new Obj { Id = 1, Renderer = true };
+            a.Children.Add(new Obj { Id = 2, Renderer = true });
+            var b = new Obj { Id = 3, Renderer = true };
+            world.Scenes[0].Add(a);
+            world.Scenes[0].Add(b);
+            world.Count = 3;
+            var snapshot = new ManagedViewSnapshot(16) { Scene = new ManagedViewSceneSnapshot() };
+            AddCamera(snapshot.Scene);
+            // the root, the scene node and A: the ceiling refuses B, and A (waiting, with a child) is destroyed before the waiting ones are marked
+            SlicedWalk(world, snapshot, new ManagedViewBudget(maxNodes: 3, level: SceneGraphCapture.Scene), true, 1, slice =>
+            {
+                if (slice == 3) { a.Destroyed = true; a.Children[0].Destroyed = true; }
+            });
+            var nodeA = -1;
+            for (var i = 0; i < snapshot.Count; i++) if (snapshot.Ids[i] == 1) nodeA = i;
+            Assert.That(nodeA, Is.GreaterThan(0));
+            Assert.That(snapshot.TruncatedFlags[nodeA], Is.True, "after a cut the waiting subtree is marked without asking whether it still exists");
         }
 
         [Test]

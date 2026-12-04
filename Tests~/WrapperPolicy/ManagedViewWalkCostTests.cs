@@ -481,9 +481,16 @@ namespace Bugsee.WrapperPolicy.Tests
             Assert.That(cutBranch, Does.Not.Contain(".Transform"), "nothing of Unity is asked once the walk is cut");
             // A child that went away between slices shifts the indexes: the frame's node says one was skipped.
             Assert.That(stepFrame, Does.Contain("if (childCount < f.Count && f.Next > 0) _snapshot.SetTruncated(node);"), "only when children were read already: a frame not started reads all that are left");
-            // An object destroyed before the walk read any of its children (a root object's that waited) took its subtree with it: its frame is
-            // dropped without marking the tree cut; one destroyed after the walk started its children marks its node.
-            Assert.That(stepFrame, Does.Contain("if (f.Transform == null) { if (f.Next > 0) _snapshot.SetTruncated(node); _stepRead = true; return false; }"));
+            // A root object destroyed while it waited took its subtree with it: its frame is dropped without marking the tree cut; any other
+            // destroyed frame, and a root's whose children the walk had started, marks its node.
+            Assert.That(deferRoot, Does.Contain("frame.Root = true;"));
+            Assert.That(stepFrame, Does.Contain("if (f.Transform == null) { if (!f.Root || f.Next > 0) _snapshot.SetTruncated(node); _stepRead = true; return false; }"));
+            // A camera enabled after the walk began: looked for once a slice, and the scene is then incomplete, not "no_camera".
+            Assert.That(Method(source, "public bool Step(Func<bool> sliceExpired)"), Does.Contain("else if (_snapshot.Scene != null && !_sceneObjects && !_sceneDone) LookForCamera(_snapshot.Scene);"));
+            var look = Method(source, "void LookForCamera(ManagedViewSceneSnapshot scene)");
+            Assert.That(look, Does.Contain("scene.Skipped = null;"));
+            Assert.That(look, Does.Contain("scene.Incomplete = true;"));
+            Assert.That(Method(source, "void EndScene(ManagedViewSceneSnapshot scene)"), Does.Contain("if (!_sceneObjects) { LookForCamera(scene); return; }"));
             // A read that throws leaves something out, and a node says so.
             Assert.That(Method(source, "public bool Step(Func<bool> sliceExpired)"), Does.Contain("_snapshot.SetTruncated(_stack[_sp - 1].Node);"));
             var visitThrows = Method(source, "bool Visit(GameObject go, Transform transform, int depth, CanvasContext canvas, int parent)");

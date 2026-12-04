@@ -282,10 +282,11 @@ namespace Bugsee.Internal
     /// its scene object in the visit that adds the node (<see cref="ManagedViewSnapshot.AddSceneObject"/>, under the node's id), so every
     /// box of the scene has its row in the tree, and a walk that a budget cuts leaves the same objects out of both.
     ///
-    /// Order: every root object of every scene gets its node first (in hierarchy order, so a walk cut early still lists them all), then
-    /// the walk goes down into the root objects' subtrees, the smallest first (<see cref="ManagedViewRootOrder"/>, by
-    /// <c>Transform.hierarchyCount</c>), depth-first inside each. One huge root object no longer takes the window from the rest: a cut
-    /// falls in the biggest subtrees. The children of every node are still read in hierarchy order, so the tree is the same as before.
+    /// Order: root objects come before anything below them: every root object of every scene gets its node first (in hierarchy order),
+    /// then the walk goes down into the root objects' subtrees, the smaller first (<see cref="ManagedViewRootOrder"/>, by
+    /// <c>Transform.hierarchyCount</c>), depth-first inside each. One huge root object no longer takes the window from the rest. Nothing
+    /// is guaranteed to fit: a budget spent while the roots are listed leaves later roots out, and one spent early in the descent cuts
+    /// whichever subtree is being read. The children of every node are still read in hierarchy order, so the tree is the same as before.
     /// </summary>
     sealed class ManagedViewWalker : IManagedViewSource
     {
@@ -321,6 +322,7 @@ namespace Bugsee.Internal
             public CanvasContext Canvas;
             public int Count;             // children it had when last looked at: fewer now means an earlier sibling went away and the indexes shifted
             public int Slice;             // the slice Count was read in: nothing changes the scene inside a slice, so it is read once per slice
+            public bool Root;             // a root object's frame that waited for every root object to be listed (DeferRoot)
         }
 
         // Node count of the previous capture: the next snapshot and seen-set start at that size (ManagedViewSnapshotSizing).
@@ -469,6 +471,7 @@ namespace Bugsee.Internal
             _slice++;
             // The 3D scene's cameras and project data, once, before the walk's first node: the walk adds the scene's objects as it meets them.
             if (_snapshot.Scene != null && !_sceneBegun) BeginScene(_snapshot.Scene);
+            else if (_snapshot.Scene != null && !_sceneObjects && !_sceneDone) LookForCamera(_snapshot.Scene); // one native call a slice while there is none
             if (!_treeDone)
             {
                 while (true)
@@ -563,6 +566,7 @@ namespace Bugsee.Internal
         {
             var frame = _stack[--_sp];
             _stack[_sp] = default;
+            frame.Root = true;
             int size;
             try { size = frame.Transform.hierarchyCount; }
             catch (Exception) { size = int.MaxValue; } // (unknown: after the others)
@@ -624,10 +628,10 @@ namespace Bugsee.Internal
                 // The first look at this transform in this slice: frames went by since the last one, so it may be gone or have lost children.
                 // Inside a slice the walk only reads and no other code runs, so what is read here holds until the slice ends: the child count
                 // is not asked again for every child.
-                // Destroyed between slices: its other children are lost, and the node says so. An object destroyed before the walk read any of its
-                // children (a root object's that waited for its turn, most often) took its whole subtree with it: nothing that still exists is left
-                // out, so the tree is not marked cut for it.
-                if (f.Transform == null) { if (f.Next > 0) _snapshot.SetTruncated(node); _stepRead = true; return false; }
+                // Destroyed between slices: its other children are lost, and the node says so. A root object destroyed while it waited for its turn
+                // (games spawn and destroy root objects all the time, and the biggest wait longest) is dropped without the flag: its subtree went
+                // with it, unless a child was moved out first and under a node the walk had already passed, which is missed without a flag.
+                if (f.Transform == null) { if (!f.Root || f.Next > 0) _snapshot.SetTruncated(node); _stepRead = true; return false; }
                 var childCount = f.Transform.childCount;
                 // A child went away: when the walk had already read some children, the next one is not at the index it holds and one is skipped.
                 // (A frame not started yet, a root object's that waited for its turn, reads all that are left.)
@@ -858,6 +862,24 @@ namespace Bugsee.Internal
             scene.MainMs += (Stopwatch.GetTimestamp() - started) * 1000.0 / Stopwatch.Frequency;
         }
 
+        // There was no camera when the walk began (nothing qualifies without one): one enabled since makes the scene read from here on. The
+        // objects of the nodes read before it are missing, so the scene is incomplete, not "no_camera".
+        void LookForCamera(ManagedViewSceneSnapshot scene)
+        {
+            if (scene.Skipped != ManagedViewSceneSnapshot.SkippedNoCamera) return; // (a scene that failed to begin stays as it is)
+            try
+            {
+                if (Camera.allCamerasCount <= 0) return;
+                scene.ClearCameras();
+                ReadCameras(scene);
+                if (scene.CameraCount == 0) return;
+                scene.Skipped = null;
+                scene.Incomplete = true;
+                _sceneObjects = true;
+            }
+            catch (Exception) { }
+        }
+
         // The walk is over. The objects were read over several frames: the cameras are read again, so the selection uses where they ended up.
         // Whatever the walk left out (a cut) the worker marks in the scene from the tree's own flags (ManagedViewSnapshot.MarkSceneIncompleteWhereTreeIs).
         void EndScene(ManagedViewSceneSnapshot scene)
@@ -865,7 +887,7 @@ namespace Bugsee.Internal
             if (_sceneDone) return;
             _sceneDone = true;
             scene.ReadUnits = _snapshot.Count;
-            if (!_sceneObjects) return;
+            if (!_sceneObjects) { LookForCamera(scene); return; } // (a camera enabled in the last slice: the scene is incomplete, not "no_camera")
             var started = Stopwatch.GetTimestamp();
             try { scene.ClearCameras(); ReadCameras(scene); }
             catch (Exception) { scene.Incomplete = true; }
