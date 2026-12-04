@@ -48,5 +48,25 @@ namespace Bugsee.WrapperPolicy
             if (want < MinFeedCapacity) return MinFeedCapacity;
             return want > cap ? cap : (int)want;
         }
+
+        /// <summary>
+        /// The object rows the 3D scene's snapshot starts with, by the same rule: the objects the previous capture read plus an eighth, at
+        /// least <see cref="ManagedViewSceneSnapshot.MinObjectCapacity"/>. Starting at 256 and doubling allocated the six arrays twice over
+        /// for a scene of thousands of visible renderers (about 85 bytes a row). No upper bound of its own: the read stops at its deadline.
+        /// </summary>
+        public static int SceneObjectCapacity(int previousObjects)
+        {
+            if (previousObjects <= 0) return ManagedViewSceneSnapshot.MinObjectCapacity;
+            var want = (long)previousObjects + previousObjects / 8;
+            if (want < ManagedViewSceneSnapshot.MinObjectCapacity) return ManagedViewSceneSnapshot.MinObjectCapacity;
+            return want > MaxSceneObjectCapacity ? MaxSceneObjectCapacity : (int)want;
+        }
+
+        /// <summary>
+        /// The most object rows a scene snapshot starts with (0.7 MB; it still grows past it when the scene has more): the rows are
+        /// allocated before the read knows what this capture's scene holds, so a scene that shrank since the last capture does not pay
+        /// for more than this.
+        /// </summary>
+        public const int MaxSceneObjectCapacity = 8192;
     }
 }

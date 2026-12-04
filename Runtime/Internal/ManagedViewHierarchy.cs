@@ -27,8 +27,16 @@ namespace Bugsee.Internal
     static class ManagedViewHierarchy
     {
         static readonly Stopwatch Clock = Stopwatch.StartNew();
+        // The arrays a capture works in, kept for the next one within limits (ManagedViewBuffers): the walk takes its snapshot here, the
+        // engine's worker the rest, and the worker gives all of it back. Dropped after 30 s without a capture and on Application.lowMemory.
+        internal static readonly ManagedViewBuffers Buffers = new ManagedViewBuffers();
         static readonly ManagedViewCaptureEngine Engine = new ManagedViewCaptureEngine(
-            NowMs, RunWorker, Schedule, Begin, Seal, SliceMs, Finished);
+            NowMs, RunWorker, Schedule, Begin, Seal, SliceMs, Finished, Buffers);
+
+        /// <summary>The sample's writer comparison (ManagedViewDiagnostics.CheckWriter): replies compared with the reference writer, how many differed, and where the first did.</summary>
+        internal static int WriterChecks => Engine.WriterChecks;
+        internal static int WriterMismatches => Engine.WriterMismatches;
+        internal static string WriterMismatch => Engine.WriterMismatch;
         static double _sliceMs = ManagedViewRequests.SliceMs(60);
         static bool _sceneChanged;
         static int _sliceFrame = -1;
@@ -59,6 +67,27 @@ namespace Bugsee.Internal
                 Debug.LogWarning("[Bugsee] " + Options.CaptureSceneGraph + " is \"" + InvariantText.Of(raw) + "\", not one of " + SceneGraphCaptureOption.ValueNames + ": "
                     + "the managed view hierarchy is not sent (an option that asks for less never sends more).");
             Level = level;
+            WarmUp(level);
+        }
+
+        static int _warmedUp;
+
+        // Once per process, when a launch turns the managed view hierarchy on: the worker's code runs on a small made-up snapshot on a
+        // pool thread now, so the first capture does not pay for its first use inside the reply's deadlines (ManagedViewWarmUp).
+        static void WarmUp(SceneGraphCapture level)
+        {
+            if (level == SceneGraphCapture.None || ManagedViewDiagnostics.SkipWarmUp) return;
+            if (Interlocked.Exchange(ref _warmedUp, 1) != 0) return;
+            try
+            {
+                RunWorker(() =>
+                {
+                    var started = NowMs();
+                    ManagedViewWarmUp.Run();
+                    ManagedViewDiagnostics.NoteWarmUp(NowMs() - started);
+                });
+            }
+            catch (Exception) { /* no pool thread now: the first capture runs the code cold, as it did */ }
         }
 
         static void RunWorker(Action work) =>
@@ -126,6 +155,7 @@ namespace Bugsee.Internal
                 try
                 {
                     Engine.MaxNodes = ManagedViewDiagnostics.MaxNodesOverride; // 0 (always, outside the sample's measurement): the default ceiling
+                    Engine.CheckWriter = ManagedViewDiagnostics.CheckWriter;   // false (always, outside the sample's measurement)
                     Engine.Submit(once, askedAt, pixelsPerNativeUnit, replyInlineIfSmall, level);
                     if (replyInlineIfSmall) _sliceFrame = Time.frameCount; // the inline slice is this frame's
                 }
@@ -317,7 +347,7 @@ namespace Bugsee.Internal
         {
             _budget = budget;
             var capacity = ManagedViewSnapshotSizing.Capacity(_lastNodeCount, budget.MaxNodes);
-            _snapshot = new ManagedViewSnapshot(capacity);
+            _snapshot = ManagedViewHierarchy.Buffers.RentSnapshot(capacity); // (empty: a kept one was cleared when its reply was written)
             // (a small scene starts at the set's minimum, 1 KB)
             _seen = new ManagedViewIdSet(ManagedViewSnapshotSizing.PresizeSeenSet(capacity) ? capacity : 0);
             _withNames = SceneGraphCaptureOption.SendsNames(budget.Level);
@@ -325,7 +355,7 @@ namespace Bugsee.Internal
             _snapshot.EmitBounds = SceneGraphCaptureOption.SendsPositions(budget.Level);
             if (_snapshot.EmitBounds)
             {
-                _snapshot.Scene = new ManagedViewSceneSnapshot();
+                _snapshot.Scene = ManagedViewHierarchy.Buffers.RentScene();
                 _feed = new ManagedViewSceneFeed<Renderer, GameObject, Transform>(
                     ManagedViewSnapshotSizing.FeedCapacity(_lastFedCount, budget.MaxNodes));
             }
@@ -365,6 +395,7 @@ namespace Bugsee.Internal
         // main thread; the caches are plain collections a slice may be reading, so a call from anywhere else is handed to the main thread.
         static void OnLowMemory()
         {
+            ManagedViewHierarchy.Buffers.Drop(); // (thread-safe: the arrays kept between captures)
             if (MainThreadDispatcher.IsMainThread) DropTypeCaches();
             else MainThreadDispatcher.PostIfAlive(DropTypeCaches);
         }

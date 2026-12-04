@@ -443,8 +443,10 @@ namespace Bugsee.Sample
                     {
                         _e2ePhase = 99;
                         // bugsee_vh_max_nodes / BUGSEE_E2E_VH_MAX_NODES: the tree's node ceilings to measure on each scene ("1500,0": the cap the tree had before, then the SDK's own).
+                        // bugsee_vh_check_writer / BUGSEE_E2E_VH_CHECK_WRITER = 1: every reply is compared with the reference writer's (not a timing or heap run).
                         StartCoroutine(VhScaleE2E.Run(_e2eScenario == "vhscaleunsliced", VhScaleE2E.ParseCounts(ReadE2EValue("bugsee_vh_counts", "BUGSEE_E2E_VH_COUNTS")),
-                            VhScaleE2E.ParseCeilings(ReadE2EValue("bugsee_vh_max_nodes", "BUGSEE_E2E_VH_MAX_NODES"))));
+                            VhScaleE2E.ParseCeilings(ReadE2EValue("bugsee_vh_max_nodes", "BUGSEE_E2E_VH_MAX_NODES")),
+                            ReadE2EValue("bugsee_vh_check_writer", "BUGSEE_E2E_VH_CHECK_WRITER") == "1"));
                     }
                     break;
                 case "vhscaleupload":
@@ -1296,6 +1298,8 @@ namespace Bugsee.Sample
         // (namesonly, all) to see the wrapper read them as what they sent, a typo to see it refuse it.
         static void ApplySceneGraphOption(BugseeLaunchOptions options)
         {
+            // "bugsee_vh_no_warmup" / BUGSEE_E2E_VH_NO_WARMUP = 1: the capture's worker code is not run once at launch (to measure a cold first capture without it).
+            global::Bugsee.Internal.ManagedViewDiagnostics.SkipWarmUp = ReadE2EValue("bugsee_vh_no_warmup", "BUGSEE_E2E_VH_NO_WARMUP") == "1";
             var value = ReadE2EValue("bugsee_scene_graph", "BUGSEE_E2E_SCENE_GRAPH");
             if (value == null) return;
             // A level name goes in through the typed property; anything else (a typo, a number) as written, to see the wrapper refuse it.

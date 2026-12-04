@@ -24,11 +24,48 @@ namespace Bugsee.WrapperPolicy
     /// </summary>
     public sealed class ManagedViewSceneSnapshot
     {
+        /// <summary>The <see cref="ManagedViewBuffers"/> generation this was taken in (kept only when it comes back in the same one).</summary>
+        internal int PoolGeneration;
+
         /// <summary>Why a scene carries no objects on purpose (the <c>skipped</c> key of the scene spec).</summary>
         public const string SkippedNoCamera = "no_camera";
         public const string SkippedTimeBudget = "time_budget";
         public const string SkippedSizeBudget = "size_budget";
         public const string SkippedError = "error";
+
+        /// <summary>Object rows a scene starts with (and the fewest it holds).</summary>
+        public const int MinObjectCapacity = 256;
+
+        /// <param name="objectCapacity">Object rows to start with: the previous capture's count plus an eighth, so the six arrays do not double on the way to it (<see cref="ManagedViewSnapshotSizing.SceneObjectCapacity"/>).</param>
+        public ManagedViewSceneSnapshot(int objectCapacity = MinObjectCapacity)
+        {
+            if (objectCapacity < MinObjectCapacity) objectCapacity = MinObjectCapacity;
+            _objectId = new int[objectCapacity];
+            _objectLayer = new int[objectCapacity];
+            _objectCamera = new int[objectCapacity];
+            _objectKind = new byte[objectCapacity];
+            _objectMatrix = new float[objectCapacity * 12];
+            _objectBox = new float[objectCapacity * 6];
+        }
+
+        /// <summary>Object rows allocated, and the managed bytes a row takes in the six arrays (three ints, the kind, twelve and six floats).</summary>
+        public int ObjectCapacity => _objectId.Length;
+        public const int BytesPerObject = 85;
+
+        /// <summary>Empties the scene for another capture and keeps its arrays (plain values only: nothing of the old capture can be read through the counts).</summary>
+        public void Reset()
+        {
+            _cameraCount = 0;
+            _objectCount = 0;
+            Seen = 0;
+            Incomplete = false;
+            MainMs = 0;
+            ReadUnits = ReadRenderers = 0;
+            Skipped = null;
+            Frame = -1;
+            TimeScale = -1f;
+            LayerNames = null;
+        }
 
         // ---- cameras ----
         int _cameraCount;
@@ -90,12 +127,12 @@ namespace Bugsee.WrapperPolicy
 
         // ---- objects ----
         int _objectCount;
-        int[] _objectId = new int[256];
-        int[] _objectLayer = new int[256];
-        int[] _objectCamera = new int[256];
-        byte[] _objectKind = new byte[256];
-        float[] _objectMatrix = new float[256 * 12];  // rows 0..2 of the local-to-world matrix, row-major (the last row is 0 0 0 1)
-        float[] _objectBox = new float[256 * 6];      // local bounds: center xyz, size xyz (unscaled)
+        int[] _objectId;
+        int[] _objectLayer;
+        int[] _objectCamera;
+        byte[] _objectKind;
+        float[] _objectMatrix;  // rows 0..2 of the local-to-world matrix, row-major (the last row is 0 0 0 1)
+        float[] _objectBox;     // local bounds: center xyz, size xyz (unscaled)
 
         public int ObjectCount => _objectCount;
 

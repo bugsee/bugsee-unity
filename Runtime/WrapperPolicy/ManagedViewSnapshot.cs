@@ -7,10 +7,14 @@ namespace Bugsee.WrapperPolicy
     /// What the main thread keeps of the Unity scene for one <c>vh</c> request: parallel arrays of plain values in walk
     /// order (a parent always before its children), with no <see cref="ManagedViewNode"/>, no per-node list and no
     /// concatenated strings. The main thread only appends to it, one node per call; once it is handed to the worker the
-    /// main thread never touches it again. <see cref="ToTree"/> and the JSON write run on the worker.
+    /// main thread never touches it again. The JSON is written from the arrays on the worker (<see cref="ManagedViewSnapshotJson"/>);
+    /// when that is done the snapshot may be emptied and filled by the next capture (<see cref="Reset"/>, <see cref="ManagedViewBuffers"/>).
     /// </summary>
     public sealed class ManagedViewSnapshot
     {
+        /// <summary>The <see cref="ManagedViewBuffers"/> generation this was taken in (kept only when it comes back in the same one).</summary>
+        internal int PoolGeneration;
+
         public const int NoParent = -1;
         /// <summary>The component list a node writes is cut to this many type names (the node is still named by the best of all its components).</summary>
         public const int MaxShownComponents = 8;
@@ -47,6 +51,48 @@ namespace Bugsee.WrapperPolicy
         }
 
         public int Count => _count;
+
+        // What the writer reads (ManagedViewSnapshotJson): the arrays as they are, valid up to Count (the component names up to the last node's).
+        internal long[] Ids => _id;
+        internal string[] IdTexts => _idText;
+        internal int[] Parents => _parent;
+        internal string[] ClassNames => _className;
+        internal string[] Names => _name;
+        internal int[] ComponentStarts => _componentStart;
+        internal byte[] ComponentCounts => _componentCount;
+        internal bool[] HasBoundsFlags => _hasBounds;
+        internal bool[] TruncatedFlags => _truncated;
+        internal float[] Boxes => _box;
+        internal string[] ComponentNames => _components;
+        internal int ComponentTotal => _componentTotal;
+
+        /// <summary>
+        /// Empties the snapshot for another capture and keeps its arrays. Everything a node could have set is cleared for the nodes that
+        /// were filled (<see cref="Add"/> relies on a new node's slots holding nothing), and no reference to a string of the old capture
+        /// stays behind: an object's name must not outlive the reply it was read for. The 3D scene is detached, not emptied (it has its
+        /// own <see cref="ManagedViewSceneSnapshot.Reset"/>).
+        /// </summary>
+        public void Reset()
+        {
+            var n = _count;
+            Array.Clear(_idText, 0, n);
+            Array.Clear(_className, 0, n);
+            Array.Clear(_name, 0, n);
+            Array.Clear(_componentCount, 0, n);
+            Array.Clear(_hasBounds, 0, n);
+            Array.Clear(_truncated, 0, n);
+            Array.Clear(_box, 0, n * 4); // (the writer keeps the box it resolved for a node without one here)
+            Array.Clear(_components, 0, _componentTotal);
+            _count = 0;
+            _componentTotal = 0;
+            SecureCount = 0;
+            _renderWidth = _renderHeight = 0;
+            PixelsPerNativeUnit = 1f;
+            EmitBounds = true;
+            EmitNames = true;
+            TreeComplete = false;
+            Scene = null;
+        }
 
         /// <summary>Node slots allocated (the arrays' length): what the walk's snapshot holds in memory, whatever it filled.</summary>
         public int Capacity => _id.Length;
@@ -144,8 +190,8 @@ namespace Bugsee.WrapperPolicy
                 throw new ArgumentOutOfRangeException(nameof(parent), "a node follows its parent; only the first node has none");
             if (_count == _id.Length) Grow();
             var i = _count++;
-            // The arrays are never reused and only grow, so a new node's slots still hold what they were allocated with: no component, no
-            // bounds, not truncated, a zero box and a null id text are not stored again.
+            // The arrays only grow, and a snapshot that is used again was cleared up to its last node (Reset), so a new node's slots hold
+            // what an array is allocated with: no component, no bounds, not truncated, a zero box and a null id text are not stored again.
             _id[i] = id;
             if (idText != null) _idText[i] = idText;
             _parent[i] = parent;
@@ -197,8 +243,10 @@ namespace Bugsee.WrapperPolicy
         }
 
         /// <summary>
-        /// The tree the writer takes. Worker-side: this allocates a node and a child list per node and joins each node's
-        /// component names with a comma, exactly as the single-threaded walk used to, so the JSON is the same.
+        /// The snapshot as a tree of <see cref="ManagedViewNode"/>, for <see cref="ManagedViewTreeJson"/>. A capture no longer builds it
+        /// (it cost a node object, a child list and a joined component string per node, about a third of the capture's heap):
+        /// <see cref="ManagedViewSnapshotJson"/> writes the same JSON from the arrays. It stays as the reference that writer is
+        /// compared with, in the tests and by the sample on a device (<c>ManagedViewCaptureEngine.CheckWriter</c>).
         /// </summary>
         public ManagedViewNode ToTree()
         {

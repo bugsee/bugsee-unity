@@ -36,6 +36,9 @@ namespace Bugsee.WrapperPolicy
     /// <summary>The scene after the worker's conversion and selection.</summary>
     public sealed class ManagedViewSceneDocument
     {
+        /// <summary>The <see cref="ManagedViewBuffers"/> generation this was taken in (kept only when it comes back in the same one).</summary>
+        internal int PoolGeneration;
+
         public readonly List<SceneCameraDoc> Cameras = new List<SceneCameraDoc>();
         /// <summary>In priority order: the largest on screen first.</summary>
         public readonly List<SceneObjectDoc> Objects = new List<SceneObjectDoc>();
@@ -49,6 +52,20 @@ namespace Bugsee.WrapperPolicy
         public int Frame = -1;
         public float TimeScale = -1f;
         public string[] LayerNames;
+
+        /// <summary>Empties the document for another scene and keeps the lists' arrays (<see cref="ManagedViewSceneBuilder.Build"/> with a document to fill).</summary>
+        public void Reset()
+        {
+            Cameras.Clear();
+            Objects.Clear();
+            Seen = -1;
+            Qualified = -1;
+            Skipped = null;
+            Incomplete = false;
+            Frame = -1;
+            TimeScale = -1f;
+            LayerNames = null;
+        }
     }
 
     /// <summary>
@@ -68,13 +85,17 @@ namespace Bugsee.WrapperPolicy
         /// <summary>Cameras emitted at most (a scene with more is incomplete in its cameras, not in its size).</summary>
         public const int MaxCameras = 64;
 
-        public static ManagedViewSceneDocument Build(ManagedViewSceneSnapshot s, Func<bool> expired = null)
+        /// <param name="into">A document to empty and fill instead of a new one (its object list is then not allocated again); null for a new one.</param>
+        public static ManagedViewSceneDocument Build(ManagedViewSceneSnapshot s, Func<bool> expired = null, ManagedViewSceneDocument into = null)
         {
-            var doc = new ManagedViewSceneDocument
-            {
-                Seen = s.Incomplete ? -1 : s.Seen, Skipped = s.Skipped, Incomplete = s.Incomplete, Frame = s.Frame, TimeScale = s.TimeScale,
-                LayerNames = s.LayerNames,
-            };
+            var doc = into ?? new ManagedViewSceneDocument();
+            doc.Reset();
+            doc.Seen = s.Incomplete ? -1 : s.Seen;
+            doc.Skipped = s.Skipped;
+            doc.Incomplete = s.Incomplete;
+            doc.Frame = s.Frame;
+            doc.TimeScale = s.TimeScale;
+            doc.LayerNames = s.LayerNames;
             var valid = new List<int>(); // snapshot indices of the cameras that are valid, in snapshot order
             for (var i = 0; i < s.CameraCount; i++)
             {
@@ -105,7 +126,10 @@ namespace Bugsee.WrapperPolicy
             }
 
             var qualified = 0;
-            var ids = new HashSet<int>();
+            // The main thread sends the renderers that were drawn, so nearly every row qualifies: the list and the id set get their size
+            // once instead of doubling up to it (a list of 5000 of these rows allocated twice its final 0.5 MB on the way).
+            if (doc.Objects.Capacity < s.ObjectCount) doc.Objects.Capacity = s.ObjectCount;
+            var ids = new ManagedViewIdSet(s.ObjectCount);
             for (var i = 0; i < s.ObjectCount; i++)
             {
                 if ((i & 255) == 255 && expired != null && expired())
