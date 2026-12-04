@@ -360,8 +360,8 @@ namespace Bugsee.Internal
         static ManagedViewRootOrder _spareOrder;
         const int KeptFrames = 1024;
         // The walk's progress, for the share of the frame its slices get (IManagedViewProgress, ManagedViewSliceShare): kept per root subtree,
-        // and per object the walk skips with its subtree (inactive, below the depth limit), never per node read. The units are the transforms
-        // of the root objects' subtrees (Transform.hierarchyCount, read once per root object anyway, and once per skipped object).
+        // never per node. The units are the transforms of the root objects' subtrees (Transform.hierarchyCount, read once per root object
+        // anyway; on any other transform it gives the count of the whole root hierarchy, so a skipped object is not credited where it is skipped).
         readonly ManagedViewWalkProgress _progress = new ManagedViewWalkProgress();
         int _sceneIndex;
         int _root;
@@ -682,7 +682,7 @@ namespace Bugsee.Internal
         bool Visit(GameObject go, Transform transform, int depth, CanvasContext canvas, int parent)
         {
             if ((object)transform == null && go == null) return false;
-            if (!go.activeInHierarchy) { if ((object)transform != null) PassOver(transform); return false; }
+            if (!go.activeInHierarchy) return false;
             int id;
             try { id = go.GetInstanceID(); }
             catch (Exception) { return false; }
@@ -692,7 +692,6 @@ namespace Bugsee.Internal
                 // Out of nodes (permanent: the walk unwinds), or below the depth limit (the walk goes on with the siblings). Either way neither
                 // this object nor anything below it is in the tree or in the scene.
                 if (_budget.IsExhausted) Cut();
-                else if ((object)transform != null) PassOver(transform);
                 return true;
             }
 
@@ -750,15 +749,6 @@ namespace Bugsee.Internal
             }
 
             return false;
-        }
-
-        // An object the walk skips with everything below it (inactive, below the depth limit): its hierarchy is done, not work still to do
-        // (an object pool of thousands of inactive objects costs the walk one read each, and must not raise the share of the frame). One
-        // native call per skipped object; none for a node that is read. A root object (no transform here) was never counted.
-        void PassOver(Transform transform)
-        {
-            try { _progress.PassedOver(transform.hierarchyCount); }
-            catch (Exception) { /* not credited: the subtree's end settles it */ }
         }
 
         // The budget stopped the walk: nothing is visited after it (each open frame is looked at once more on the way out, to mark its node).

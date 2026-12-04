@@ -10,8 +10,8 @@ namespace Bugsee.WrapperPolicy
     public interface IManagedViewProgress
     {
         /// <summary>
-        /// Units of the walk done so far: nodes read, plus transforms that gave no node: an inactive or too deep object's whole hierarchy where
-        /// the walk skips it, and what a root subtree did not give otherwise (read already, destroyed, a read that threw) when it ends. Only ever grows.
+        /// Units of the walk done so far: nodes read, plus what a root subtree did not give as nodes (inactive or too deep objects and what is
+        /// below them, read already, destroyed, a read that threw), credited when the walk leaves that subtree. Only ever grows.
         /// </summary>
         long UnitsDone { get; }
 
@@ -32,10 +32,9 @@ namespace Bugsee.WrapperPolicy
     /// first carries the start of the walk: the cameras, the scene list, cold caches); no share above the base is given before
     /// <see cref="MinSamples"/> slices were measured, so one noisy slice never raises it. The time of a slice includes what every slice does
     /// once (the secure rectangles, the cameras' matrices), so with short slices the cost of a unit is a little high and the share leans
-    /// up, within the cap. One cost covers two kinds of unit: a node read and a transform the walk passed over with an inactive (or too deep)
-    /// object, which costs next to nothing; a slice that skipped a big pool makes the units after it look cheaper than they are, and the
-    /// root objects' listing, read first, makes them look dearer. Neither can take a slice past the cap; the first can leave a walk at a
-    /// share that cuts it. The engine counts a slice's time only up to half a slice past its limit (a hitch is not the walk's cost).
+    /// up, within the cap. Inactive transforms (an object pool) count as units still to do until their root subtree is left
+    /// (<see cref="ManagedViewWalkProgress"/>), so a pool makes the walk look bigger than it is and can raise the share to the cap, never
+    /// above it; once a pool's subtree is left, its units are credited in the slice that left it, which makes the cost of a unit look lower. The engine counts a slice's time only up to half a slice past its limit (a hitch is not the walk's cost).
     /// Pure: one per capture, nothing allocated per slice.
     /// </summary>
     public sealed class ManagedViewSliceShare

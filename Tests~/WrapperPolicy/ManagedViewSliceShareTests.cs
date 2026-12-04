@@ -184,32 +184,26 @@ namespace Bugsee.WrapperPolicy.Tests
         }
 
         [Test]
-        public void InactiveObjectsAreDoneWhereTheWalkSkipsThem_NotWorkStillToDo()
+        public void InactiveObjectsAreWorkStillToDoUntilTheirRootSubtreeIsLeft()
         {
-            // An object pool: a root object with 5000 inactive children and 100 active ones. The walk reads the 100 and skips the pool,
-            // one read each: none of the pool is left to do once it is skipped, so the share is not raised for it.
+            // Transform.hierarchyCount of a child is the count of the whole root hierarchy, so a skipped object cannot be credited where it is
+            // skipped. A root object holding a pool of 5000 inactive objects and 100 active ones: while it waits, and while it is read, its
+            // 5100 units count as left (the share may go to the cap for it, never above); when the walk leaves it they are done.
             var p = new ManagedViewWalkProgress();
-            var nodes = 3;
+            var small = p.RootDeferred(101);
             var pool = p.RootDeferred(5101);
+            var nodes = 3;
+            p.SubtreeStarted(small, nodes);
+            Assert.That(p.Left(nodes, 0, 8000, false), Is.EqualTo(100 + 5100), "the waiting pool counts in full");
+            Assert.That(Measured(0.010).Share(p.Left(nodes, 0, 8000, false), 245, Frame60), Is.EqualTo(ManagedViewSliceShare.Cap),
+                "a waiting pool can raise the share to the cap (documented), never above it");
+            nodes += 100;
             p.SubtreeStarted(pool, nodes);
-            for (var i = 0; i < 2500; i++) p.PassedOver(1);
-            nodes += 50;
-            Assert.That(p.Left(nodes, 0, 8000, false), Is.EqualTo(5100 - 2500 - 50));
-            for (var i = 0; i < 2500; i++) p.PassedOver(1);
-            Assert.That(p.Left(nodes, 0, 8000, false), Is.EqualTo(50), "only the active objects not read yet");
-            var before = p.Done(nodes);
-            nodes += 50;
-            Assert.That(p.Done(nodes) - before, Is.EqualTo(50));
+            nodes += 100;                                // the active ones; the 5000 inactive are skipped
+            Assert.That(p.Left(nodes, 0, 8000, false), Is.EqualTo(5000));
+            Assert.That(p.Left(nodes, 0, 8000, false, subtreeOver: true), Is.EqualTo(0), "left: nothing to do");
             p.Finish(nodes, true);
-            Assert.That(p.Done(nodes), Is.EqualTo(3 + 5100), "every transform once");
-            // An inactive object with children, or a branch below the depth limit, is its whole hierarchy.
-            var q = new ManagedViewWalkProgress();
-            q.SubtreeStarted(q.RootDeferred(1001), 3);
-            q.PassedOver(400);
-            Assert.That(q.Left(3, 0, 8000, false), Is.EqualTo(600));
-            q.PassedOver(0);
-            q.PassedOver(-5);
-            Assert.That(q.Left(3, 0, 8000, false), Is.EqualTo(600), "nonsense is ignored");
+            Assert.That(p.Done(nodes), Is.EqualTo(3 + 5200), "every transform once, when its subtree was left");
         }
 
         [Test]
@@ -250,9 +244,8 @@ namespace Bugsee.WrapperPolicy.Tests
         {
             var p = new ManagedViewWalkProgress();
             p.SubtreeStarted(p.RootDeferred(1001), 3);
-            p.PassedOver(100);
             p.Finish(3 + 200, false); // the deadline cut it 200 nodes in
-            Assert.That(p.Done(203), Is.EqualTo(203 + 100), "the nodes read and what was passed over; not the 700 it never went through");
+            Assert.That(p.Done(203), Is.EqualTo(203), "the nodes read; not the 800 it never went through");
             var whole = new ManagedViewWalkProgress();
             whole.SubtreeStarted(whole.RootDeferred(1001), 3);
             whole.Finish(3 + 900, true); // read to its end: 100 it never gave (read already, destroyed) are credited

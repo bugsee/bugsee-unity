@@ -521,12 +521,12 @@ namespace Bugsee.WrapperPolicy.Tests
         }
 
         // The share of the frame a slice takes (ManagedViewSliceShare) comes from what the walk reports of its progress (ManagedViewWalkProgress,
-        // unit-tested in ManagedViewSliceShareTests). The walker feeds it per root subtree and per object it skips with its subtree, never per
-        // node read: the size of a root subtree is the hierarchyCount the walk already reads once per root object for its order, and an object
-        // skipped as inactive or below the depth limit is credited with its own hierarchyCount (one call per skipped object: an object pool
-        // of thousands of inactive objects would otherwise read as work still to do and raise the share for nothing).
+        // unit-tested in ManagedViewSliceShareTests). The walker feeds it once per root object, never per node: the size of a root subtree is
+        // the hierarchyCount the walk already reads for its order. hierarchyCount is read nowhere else: on a transform that is not a root it
+        // gives the count of the whole root hierarchy (Unity 2021.3.45f1: every transform of a 106-transform hierarchy answers 106), so it
+        // cannot size a skipped object's subtree.
         [Test]
-        public void TheWalkReportsItsProgressPerSubtreeAndPerSkippedObject_NeverPerNodeRead()
+        public void TheWalkReportsItsProgressPerRootSubtree_NeverPerNode()
         {
             var source = Walker();
             Assert.That(source, Does.Contain("sealed class ManagedViewWalker : IManagedViewSource, IManagedViewProgress"));
@@ -534,17 +534,9 @@ namespace Bugsee.WrapperPolicy.Tests
             var visit = Method(code, "bool Visit(GameObject go, Transform transform, int depth, CanvasContext canvas, int parent)");
             var stepFrame = Method(code, "bool StepFrame()");
             Assert.That(stepFrame, Does.Not.Contain("_progress"), "nothing of the progress per step");
-            Assert.That(stepFrame, Does.Not.Contain("PassOver("));
-            Assert.That(visit, Does.Not.Contain("_progress"), "a read node is counted by the snapshot's node count, not here");
-            // The two skips, and only they, credit the skipped object's hierarchy (not a root object: its subtree was never counted).
-            Assert.That(Count(visit, "PassOver("), Is.EqualTo(2));
-            Assert.That(visit, Does.Contain("if (!go.activeInHierarchy) { if ((object)transform != null) PassOver(transform); return false; }"));
-            Assert.That(visit, Does.Contain("if (_budget.IsExhausted) Cut();\n                else if ((object)transform != null) PassOver(transform);"),
-                "below the depth limit (not a cut: a cut ends the walk)");
-            var passOver = Method(code, "void PassOver(Transform transform)");
-            Assert.That(passOver, Does.Contain("_progress.PassedOver(transform.hierarchyCount);"));
-            Assert.That(passOver, Does.Contain("catch (Exception)"));
-            Assert.That(Count(code, ".hierarchyCount"), Is.EqualTo(2), "a root object's size for the order, and a skipped object's");
+            Assert.That(visit, Does.Not.Contain("_progress"), "nothing of the progress per node");
+            Assert.That(visit, Does.Contain("if (!go.activeInHierarchy) return false;"), "an inactive object costs one read, and is credited when its root subtree is left");
+            Assert.That(Count(code, ".hierarchyCount"), Is.EqualTo(1), "only a root object's size: on a child it is the whole root hierarchy's");
             var deferRoot = Method(code, "void DeferRoot()");
             Assert.That(Count(deferRoot, ".hierarchyCount"), Is.EqualTo(1));
             Assert.That(deferRoot, Does.Contain("frame.Units = _progress.RootDeferred(size);"), "the same read gives the order and the units (int.MaxValue: unknown)");
