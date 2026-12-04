@@ -16,7 +16,7 @@ namespace Bugsee.Internal
         /// <summary>Write the per-capture log line in a release build too (the sample's measurement run).</summary>
         public static bool LogEveryCapture;
 
-        /// <summary>When above 0, the main thread's per-frame slice of the walk in ms instead of 5% of the frame (the sample compares slicings).</summary>
+        /// <summary>When above 0, the main thread's per-frame base slice of the walk in ms instead of 5% of the frame (the sample compares slicings; 1000 reads the walk in one frame). The engine may still give a slice up to twice this when the walk needs it, as it does with the 5%.</summary>
         public static double SliceMsOverride;
 
         /// <summary>When above 0, the tree's node ceiling instead of <see cref="ManagedViewBudget.DefaultMaxNodes"/> (the sample measures what a ceiling costs; 1500 is the cap the tree had before).</summary>

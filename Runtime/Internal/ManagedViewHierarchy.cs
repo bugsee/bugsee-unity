@@ -17,7 +17,8 @@ namespace Bugsee.Internal
     ///
     /// Only Unity's main thread may read the scene (UnityEngine.Object, Transform, Renderer.bounds, Camera: no thread-safety
     /// flag on their icalls). So the main thread does the minimal read into a <see cref="ManagedViewSnapshot"/> of plain values, in
-    /// slices of 5% of a frame (<see cref="ManagedViewWalker"/>, driven from <see cref="Pump"/>), and never waits. The tree and the
+    /// slices of 5% of a frame, up to 10% when the rest of the walk needs it to end by its deadline (<see cref="ManagedViewWalker"/>,
+    /// driven from <see cref="Pump"/>; <see cref="ManagedViewSliceShare"/>), and never waits. The tree and the
     /// JSON, the secure-rectangle test and the string escaping (pure managed code, <see cref="ManagedViewCaptureEngine"/>) run on a
     /// thread-pool thread, which also gives the reply: on Android through an attached JNI scope, on iOS through the P/Invoke
     /// completion (the iOS SDK's pass is claimed atomically and records on whichever thread answers). The capture is answered null
@@ -106,9 +107,10 @@ namespace Bugsee.Internal
                 catch (Exception) { }
             }, null, (long)Math.Ceiling(delayMs), Timeout.Infinite);
 
-        // 5% of a frame: of the display's (or Application.targetFrameRate's) frame, or of the game's real frame when that is longer
-        // (smoothed, since a game that renders at 30 fps on a 60 Hz display has 33 ms frames, and the hitch this capture
-        // must not cause is a share of those).
+        // The base slice, 5% of a frame: of the display's (or Application.targetFrameRate's) frame, or of the game's real frame when that is
+        // longer (smoothed, since a game that renders at 30 fps on a 60 Hz display has 33 ms frames, and the hitch this capture must not
+        // cause is a share of those). The engine gives a slice up to twice this (10% of the same frame) when the walk needs it
+        // (ManagedViewSliceShare), and reads the frame back from it, so both shares are of the frame measured here.
         static double SliceMs()
         {
             if (ManagedViewDiagnostics.SliceMsOverride > 0) return ManagedViewDiagnostics.SliceMsOverride;
@@ -119,7 +121,7 @@ namespace Bugsee.Internal
         }
 
         const double MinSliceMs = 0.1;
-        const double MaxFrameMsForSlice = 100; // a 10 fps game gets at most a 5 ms slice
+        const double MaxFrameMsForSlice = 100; // a 10 fps game gets at most a 5 ms slice (10 ms when the walk needs the 10%)
         static double _frameMs;
 
         /// <summary>
@@ -288,7 +290,7 @@ namespace Bugsee.Internal
     /// is guaranteed to fit: a budget spent while the roots are listed leaves later roots out, and one spent early in the descent cuts
     /// whichever subtree is being read. The children of every node are still read in hierarchy order, so the tree is the same as before.
     /// </summary>
-    sealed class ManagedViewWalker : IManagedViewSource
+    sealed class ManagedViewWalker : IManagedViewSource, IManagedViewProgress
     {
         static readonly float[] CornerValues = new float[12];
         static readonly List<Component> ComponentBuffer = new List<Component>();
@@ -323,6 +325,7 @@ namespace Bugsee.Internal
             public int Count;             // children it had when last looked at: fewer now means an earlier sibling went away and the indexes shifted
             public int Slice;             // the slice Count was read in: nothing changes the scene inside a slice, so it is read once per slice
             public bool Root;             // a root object's frame that waited for every root object to be listed (DeferRoot)
+            public int Units;             // a root object's frame: the transforms below the root object (its hierarchyCount less itself)
         }
 
         // Node count of the previous capture: the next snapshot and seen-set start at that size (ManagedViewSnapshotSizing).
@@ -355,12 +358,35 @@ namespace Bugsee.Internal
         static Frame[] _spareStack, _spareDeferred;
         static ManagedViewRootOrder _spareOrder;
         const int KeptFrames = 1024;
+        // The walk's progress, for the share of the frame its slices get (IManagedViewProgress, ManagedViewSliceShare): kept per subtree, not
+        // per node. The units are the transforms of the root objects' subtrees (Transform.hierarchyCount, read once per root object anyway).
+        long _unitsWaiting;  // the units of the subtrees that wait for their turn
+        long _unitsPassed;   // the units of finished subtrees that gave no node (inactive, below the depth limit, read already)
+        int _subtreeUnits;   // the units of the subtree being read, and the node count when it started
+        int _subtreeStart;
+        bool _unitsUnknown;  // a root object's size could not be read: the walk cannot tell what is left
         int _sceneIndex;
         int _root;
         bool _finished;
         bool _treeDone;
 
         public ManagedViewSnapshot Snapshot => _snapshot;
+
+        public long UnitsDone => _snapshot.Count + _unitsPassed;
+
+        // What is left: the waiting subtrees, the rest of the one being read, and (while the scenes' root objects are listed) one unit for each
+        // root object not listed yet (a lower bound: their subtrees are not known until they are listed). No more nodes than the ceiling allows.
+        public long UnitsLeft
+        {
+            get
+            {
+                if (_finished || _treeDone || _cut) return 0;
+                if (_unitsUnknown) return -1;
+                long left = _unitsWaiting + Math.Max(0, _subtreeUnits - (_snapshot.Count - _subtreeStart));
+                if (_sp > 0 && _stack[_sp - 1].Roots != null) left += Math.Max(0, _stack[_sp - 1].Roots.Length - _stack[_sp - 1].Next);
+                return Math.Min(left, Math.Max(0, _budget.MaxNodes - _snapshot.Count));
+            }
+        }
 
         public ManagedViewWalker(ManagedViewBudget budget)
         {
@@ -570,6 +596,9 @@ namespace Bugsee.Internal
             int size;
             try { size = frame.Transform.hierarchyCount; }
             catch (Exception) { size = int.MaxValue; } // (unknown: after the others)
+            if (size == int.MaxValue) _unitsUnknown = true;
+            frame.Units = size > 1 && size != int.MaxValue ? size - 1 : 0;
+            _unitsWaiting += frame.Units;
             var index = _rootOrder.Add(size);
             if (index == _deferred.Length) Array.Resize(ref _deferred, _deferred.Length * 2);
             _deferred[index] = frame;
@@ -596,6 +625,11 @@ namespace Bugsee.Internal
             }
 
             var k = _rootOrder.At(_deferredNext++);
+            // The subtree read until now is over: what of it gave no node is passed (the walk went through it).
+            _unitsPassed += Math.Max(0, _subtreeUnits - (_snapshot.Count - _subtreeStart));
+            _subtreeUnits = _deferred[k].Units;
+            _subtreeStart = _snapshot.Count;
+            _unitsWaiting -= _subtreeUnits;
             Push(_deferred[k]);
             _deferred[k] = default;
             return true;

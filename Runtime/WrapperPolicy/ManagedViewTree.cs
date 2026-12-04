@@ -31,7 +31,7 @@ namespace Bugsee.WrapperPolicy
     /// <summary>
     /// What one hierarchy walk may cost: a deadline, a depth and a node count. The walk stops taking nodes once any of
     /// them is spent, and the result says it was cut short. Time is the limit a capture normally meets (the walk gets 5% of
-    /// each frame until its deadline); the node count is a safety ceiling above what that time reads. At the levels with the 3D
+    /// each frame until its deadline, up to 10% when it needs more to finish: <see cref="ManagedViewSliceShare"/>); the node count is a safety ceiling above what that time reads. At the levels with the 3D
     /// scene the same walk also reads the scene (each node it takes that has a renderer or a world-space canvas gives its box in
     /// the same visit), so one budget limits both and a cut cuts both at the same place. Pure so it can be unit-tested.
     /// </summary>
@@ -560,7 +560,11 @@ namespace Bugsee.WrapperPolicy
         public const long WriteDeadlineMs = 370;
         /// <summary>From the request: a capture that has not replied is answered null, still inside the SDK's 500 ms (a late reply is ignored by it).</summary>
         public const long ReplyDeadlineMs = 400;
-        /// <summary>The main thread spends at most this share of one frame per frame on the snapshot (the product limit for plugin work is 5%).</summary>
+        /// <summary>
+        /// The share of one frame a slice of the walk takes when the rest of the walk fits in it (the product limit for plugin work is 5%): the
+        /// base and floor of <see cref="ManagedViewSliceShare"/>, which raises a slice up to <see cref="ManagedViewSliceShare.Cap"/> (10%) only
+        /// when the walk would not finish by its deadline otherwise.
+        /// </summary>
         public const double FrameShare = 0.05;
 
         /// <summary>A snapshot this small is written and answered inside the request when the caller may (see <see cref="ManagedViewCaptureEngine.Submit"/>).</summary>
