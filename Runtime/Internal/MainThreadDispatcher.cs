@@ -181,6 +181,12 @@ namespace Bugsee.Internal
             ManagedViewHierarchy.Flush();
         }
 
+        /// <summary>Main thread: what a pause does to a running capture of the managed view hierarchy (ManagedViewDiagnostics.FlushAsOnPause).</summary>
+        internal static void FlushAsOnPause()
+        {
+            if (_instance != null && IsMainThread) _instance.OnApplicationPause(true);
+        }
+
         void OnApplicationQuit() => ManagedViewHierarchy.Abort();
 
         void Update()

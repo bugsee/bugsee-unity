@@ -268,20 +268,6 @@ namespace Bugsee.WrapperPolicy.Tests
             Assert.That(timed.Truncated, Is.True);
         }
 
-        // ---------------------------------------------------------------- sizes
-
-        [Test]
-        public void TheFeedListStartsAtWhatThePreviousTreeFed_NeverBelowWhatItAlwaysHad_NeverAboveTheNodeBudget()
-        {
-            Assert.That(ManagedViewSnapshotSizing.FeedCapacity(0, 1500), Is.EqualTo(256));
-            Assert.That(ManagedViewSnapshotSizing.FeedCapacity(-3, 1500), Is.EqualTo(256));
-            Assert.That(ManagedViewSnapshotSizing.FeedCapacity(200, 1500), Is.EqualTo(256));
-            Assert.That(ManagedViewSnapshotSizing.FeedCapacity(800, 1500), Is.EqualTo(900));
-            Assert.That(ManagedViewSnapshotSizing.FeedCapacity(1500, 1500), Is.EqualTo(1500));
-            Assert.That(ManagedViewSnapshotSizing.FeedCapacity(int.MaxValue, 1500), Is.EqualTo(1500));
-            Assert.That(ManagedViewSnapshotSizing.FeedCapacity(1000, 100), Is.EqualTo(256));
-        }
-
         // ---------------------------------------------------------------- the walk itself (Unity code: its text is what can be checked here)
 
         static string Walker()
@@ -382,7 +368,7 @@ namespace Bugsee.WrapperPolicy.Tests
             Assert.That(visit1, Is.GreaterThan(guard1), "the roots branch asks the budget before it visits");
             Assert.That(guard2, Is.GreaterThan(visit1), "the child branch has its own guard");
             Assert.That(visit2, Is.GreaterThan(guard2), "and asks it before it visits");
-            var components = Method(Walker(), "static string ReadComponents(GameObject go, ref Transform transform, out Canvas canvas, out Renderer renderer)");
+            var components = Method(Walker(), "static string ReadComponents(GameObject go, ref Transform transform, out Canvas canvas, out Renderer renderer, out Type rendererType)");
             Assert.That(Count(components, "GetComponents("), Is.EqualTo(1));
             Assert.That(Count(components, ".GetType()"), Is.EqualTo(1));
             Assert.That(components.IndexOf(".GetType()", StringComparison.Ordinal), Is.GreaterThan(components.IndexOf("component is MeshRenderer", StringComparison.Ordinal)),
@@ -409,21 +395,114 @@ namespace Bugsee.WrapperPolicy.Tests
             var refreshed = Method(source, "bool StepFrame()");
             Assert.That(refreshed.IndexOf("_stepRead = true;", StringComparison.Ordinal), Is.GreaterThan(refreshed.IndexOf("if (f.Slice != _slice)", StringComparison.Ordinal)));
             Assert.That(refreshed.IndexOf("_stepRead = true;", StringComparison.Ordinal), Is.LessThan(refreshed.IndexOf("if (f.Next >= f.Count) return false;", StringComparison.Ordinal)), "the first look at a transform in a slice");
-            var feedCut = Method(source, "void FeedCut(GameObject refused)");
-            Assert.That(feedCut.IndexOf("_cut = true;", StringComparison.Ordinal), Is.GreaterThan(0));
-            Assert.That(feedCut.IndexOf("_cut = true;", StringComparison.Ordinal), Is.LessThan(feedCut.IndexOf("if (_feed == null", StringComparison.Ordinal)), "also when the capture has no scene feed");
-            var sceneStep = Method(source, "bool SceneStep(Func<bool> sliceExpired)");
-            Assert.That(sceneStep, Does.Contain("_sceneChecks = SceneDeadlineStride - 1;"), "the scene read's deadline is asked at the first step of every slice");
-            Assert.That(Method(source, "bool SceneLimitDue(ManagedViewSceneSnapshot scene)"), Does.Contain("scene.ObjectCount < MaxSceneObjectsRead &&"), "the object limit is checked at every step");
-            Assert.That(sceneStep, Does.Contain("_unitTailPending = true;"));
-            var tail = sceneStep.IndexOf("if (_unitTailPending)", StringComparison.Ordinal);
-            Assert.That(tail, Is.GreaterThan(sceneStep.IndexOf("while (_unitSp > 0)", StringComparison.Ordinal)), "after the last transform");
-            Assert.That(sceneStep.Substring(tail, 200), Does.Contain("if (SceneLimitReached(scene)) return true;"),
-                "a limit reached by the very last object, or a deadline that passed during the last steps, still ends the read as it always did");
-            var components = Method(source, "static string ReadComponents(GameObject go, ref Transform transform, out Canvas canvas, out Renderer renderer)");
+            Assert.That(source, Does.Contain("void Cut() => _cut = true;"), "a cut sets the flag at every level, with the 3D scene or without");
+            var stepFrame = Method(source, "bool StepFrame()");
+            Assert.That(Count(stepFrame, "Cut();"), Is.EqualTo(2), "both budget guards of a step mark the cut");
+            Assert.That(Method(source, "bool StartNextScene()"), Does.Contain("Cut();"));
+            var visitCut = Method(source, "bool Visit(GameObject go, Transform transform, int depth, CanvasContext canvas, int parent)");
+            Assert.That(visitCut, Does.Contain("if (_budget.IsExhausted) Cut();"), "a node the ceiling refused cuts the walk");
+            var components = Method(source, "static string ReadComponents(GameObject go, ref Transform transform, out Canvas canvas, out Renderer renderer, out Type rendererType)");
             Assert.That(components, Does.Contain("case KindBareScript:"));
             Assert.That(Method(source, "static int KindOfComponent(Type type)"), Does.Contain("if (type == typeof(MonoBehaviour)) return KindBareScript;"),
                 "a missing script (a component that is exactly a MonoBehaviour) keeps its Unity null check");
+        }
+
+        // One walk reads the tree and the 3D scene: a node's scene object is added in the visit that added the node, under that node (the
+        // snapshot takes the id from it), so every box of the scene has its row in the tree, and nothing else reads the scene a second time.
+        [Test]
+        public void TheSceneIsReadInTheVisitOfItsNode_UnderItsNode_AndNowhereElse()
+        {
+            var source = Walker();
+            var code = System.Text.RegularExpressions.Regex.Replace(source, @"//[^\n]*", string.Empty);
+            Assert.That(code, Does.Not.Contain(".AddObject("), "every scene object goes through ManagedViewSnapshot.AddSceneObject, which takes the id of a node");
+            Assert.That(Count(code, "_snapshot.AddSceneObject(node, "), Is.EqualTo(2), "a renderer's and a canvas's, both under the node just added");
+            Assert.That(Count(code, "AddSceneObject("), Is.EqualTo(2));
+            foreach (var second in new[] { "FindObjectsOfType", "FindObjectsByType", "GetComponentsInChildren", "TryGetComponent", "GetComponent<" })
+                Assert.That(code, Does.Not.Contain(second), "no second walk or lookup finds a scene object the tree did not visit: " + second);
+            Assert.That(Count(code, "GetRootGameObjects()"), Is.EqualTo(1), "the scenes' roots are listed once, by the walk");
+
+            var visit = Method(source, "bool Visit(GameObject go, Transform transform, int depth, CanvasContext canvas, int parent)");
+            var added = visit.IndexOf("node = _snapshot.Add(parent, id, null, className, name);", StringComparison.Ordinal);
+            var failed = visit.IndexOf("return true; // left out", added, StringComparison.Ordinal);
+            var scene = visit.IndexOf("ReadSceneObject(go, node, own, renderer, rendererType);", StringComparison.Ordinal);
+            Assert.That(added, Is.GreaterThan(0));
+            Assert.That(failed, Is.GreaterThan(added).And.LessThan(scene), "a node whose read threw returns before its scene object is read");
+            Assert.That(scene, Is.GreaterThan(added), "the scene object is read after its node is added");
+            Assert.That(scene, Is.LessThan(visit.IndexOf("var kids = transform.childCount;", StringComparison.Ordinal)), "and before the walk goes on to the children");
+            Assert.That(visit, Does.Contain("if (_sceneObjects && ((object)renderer != null || (object)own != null))"), "only at a scene level with a camera, only for a node that has one");
+
+            var renderer = Method(source, "void ReadRenderer(ManagedViewSceneSnapshot scene, Renderer r, Type type, GameObject go, int node)");
+            Assert.That(renderer, Does.Not.Contain(".GetType()"), "the renderer's type comes from ReadComponents");
+            Assert.That(renderer.IndexOf("r.isVisible", StringComparison.Ordinal), Is.LessThan(renderer.IndexOf("go.layer", StringComparison.Ordinal)), "the layer is asked only of a renderer that is drawn");
+            Assert.That(renderer, Does.Contain("_snapshot.AddSceneObject(node, kind, layer, 0, matrix, cx, cy, cz, sx, sy, sz);"));
+            Assert.That(renderer, Does.Contain("if (scene.ObjectCount >= MaxSceneObjectsRead) { scene.Incomplete = true; return; }"), "the read limit still says the scene is incomplete");
+            Assert.That(Method(source, "void ReadSceneObject(GameObject go, int node, Canvas canvas, Renderer renderer, Type rendererType)"), Does.Contain("_snapshot.SetTruncated(node);"),
+                "a scene object whose read threw is missing from the scene: its node says so, and so the scene"); 
+            var canvas = Method(source, "void ReadCanvas(ManagedViewSceneSnapshot scene, Canvas canvas, GameObject go, int node)");
+            Assert.That(canvas, Does.Contain("_snapshot.AddSceneObject(node, SceneObjectKind.Ui, go.layer, drawnBy, Matrix16,"));
+            Assert.That(canvas, Does.Contain("if (scene.ObjectCount >= MaxSceneObjectsRead) { scene.Incomplete = true; return; }"));
+
+            // The cameras: before the walk's first node and again when it ends (the selection uses where they ended up).
+            var step = Method(source, "public bool Step(Func<bool> sliceExpired)");
+            Assert.That(step.IndexOf("BeginScene(_snapshot.Scene);", StringComparison.Ordinal), Is.GreaterThan(0).And.LessThan(step.IndexOf("while (true)", StringComparison.Ordinal)));
+            Assert.That(step.IndexOf("EndScene(_snapshot.Scene);", StringComparison.Ordinal), Is.GreaterThan(step.IndexOf("if (!_treeDone) return false;", StringComparison.Ordinal)));
+            Assert.That(Method(source, "void BeginScene(ManagedViewSceneSnapshot scene)"), Does.Contain("if (scene.CameraCount == 0) scene.Skipped = ManagedViewSceneSnapshot.SkippedNoCamera;"));
+        }
+
+        // Every root object of every scene gets its node first; then the walk goes down into their subtrees, the smallest first.
+        [Test]
+        public void TheWalkListsEveryRootObjectFirst_ThenGoesDownTheSmallestSubtreeFirst()
+        {
+            var source = Walker();
+            var stepFrame = Method(source, "bool StepFrame()");
+            var open = stepFrame.IndexOf("var open = _sp;", StringComparison.Ordinal);
+            var visit = stepFrame.IndexOf("if (Visit(root, null, 3, default, node))", StringComparison.Ordinal);
+            var defer = stepFrame.IndexOf("if (_sp > open) DeferRoot();", StringComparison.Ordinal);
+            Assert.That(open, Is.GreaterThan(0));
+            Assert.That(visit, Is.GreaterThan(open));
+            Assert.That(defer, Is.GreaterThan(visit), "a root object's frame waits; the walk goes on with the next root object");
+            Assert.That(Count(stepFrame, "DeferRoot()"), Is.EqualTo(1), "only a root object's children wait: below it the walk is depth-first");
+            Assert.That(Method(source, "public bool Step(Func<bool> sliceExpired)"), Does.Contain("if (!StartNextScene() && !PushDeferredRoots())"),
+                "the subtrees go on the stack when every scene's roots are listed (and after a cut, so their nodes are marked truncated)");
+            var deferRoot = Method(source, "void DeferRoot()");
+            Assert.That(Count(deferRoot, ".hierarchyCount"), Is.EqualTo(1), "one native call per root object for its size");
+            Assert.That(deferRoot, Does.Contain("_rootOrder.Add(size)"));
+            Assert.That(deferRoot, Does.Contain("_stack[_sp] = default;"));
+            var push = Method(source, "bool PushDeferredRoots()");
+            Assert.That(push, Does.Contain("if (_deferredNext == 0 && !_rootsSorted) { _rootOrder.Sort(); _rootsSorted = true; }"), "sorted once, before the first subtree");
+            Assert.That(push.IndexOf("_rootOrder.Sort();", StringComparison.Ordinal), Is.LessThan(push.IndexOf("var k = _rootOrder.At(_deferredNext++);", StringComparison.Ordinal)),
+                "then pushed one at a time, the smallest first: the stack stays as deep as the hierarchy");
+            Assert.That(Count(push, "Push("), Is.EqualTo(1));
+            Assert.That(push, Does.Contain("Push(_deferred[k]);"));
+            // After a cut the waiting subtrees are marked, with no call into Unity.
+            var cutAt = push.IndexOf("if (_cut)", StringComparison.Ordinal);
+            var cutBranch = push.Substring(cutAt, push.IndexOf("var k = _rootOrder.At(_deferredNext++);", StringComparison.Ordinal) - cutAt);
+            Assert.That(cutBranch, Does.Contain("_snapshot.SetTruncated(_deferred[cut].Node);"));
+            Assert.That(cutBranch, Does.Not.Contain(".Transform"), "nothing of Unity is asked once the walk is cut");
+            // A child that went away between slices shifts the indexes: the frame's node says one was skipped.
+            Assert.That(stepFrame, Does.Contain("if (childCount < f.Count && f.Next > 0) _snapshot.SetTruncated(node);"), "only when children were read already: a frame not started reads all that are left");
+            // A root object destroyed while it waited took its subtree with it: its frame is dropped without marking the tree cut; any other
+            // destroyed frame, and a root's whose children the walk had started, marks its node.
+            Assert.That(deferRoot, Does.Contain("frame.Root = true;"));
+            Assert.That(stepFrame, Does.Contain("if (f.Transform == null) { if (!f.Root || f.Next > 0) _snapshot.SetTruncated(node); _stepRead = true; return false; }"));
+            // A camera enabled after the walk began: looked for once a slice, and the scene is then incomplete, not "no_camera".
+            Assert.That(Method(source, "public bool Step(Func<bool> sliceExpired)"), Does.Contain("else if (_snapshot.Scene != null && !_sceneObjects && !_sceneDone) LookForCamera(_snapshot.Scene);"));
+            var look = Method(source, "void LookForCamera(ManagedViewSceneSnapshot scene)");
+            Assert.That(look, Does.Contain("scene.Skipped = null;"));
+            Assert.That(look, Does.Contain("scene.Incomplete = true;"));
+            Assert.That(Method(source, "void EndScene(ManagedViewSceneSnapshot scene)"), Does.Contain("if (!_sceneObjects) { LookForCamera(scene); return; }"));
+            // A read that throws leaves something out, and a node says so.
+            Assert.That(Method(source, "public bool Step(Func<bool> sliceExpired)"), Does.Contain("_snapshot.SetTruncated(_stack[_sp - 1].Node);"));
+            var visitThrows = Method(source, "bool Visit(GameObject go, Transform transform, int depth, CanvasContext canvas, int parent)");
+            Assert.That(visitThrows, Does.Contain("return true; // left out"));
+            Assert.That(visitThrows, Does.Contain("_snapshot.SetTruncated(node);"));
+            // The stack, the waiting frames and the order are used again by the next walk (no allocation per root object per capture), within a bound.
+            var finish = Method(source, "void Finish()");
+            Assert.That(finish, Does.Contain("if (_stack.Length <= KeptFrames) _spareStack = _stack;"));
+            Assert.That(finish, Does.Contain("if (_deferred.Length <= KeptFrames) _spareDeferred = _deferred;"));
+            Assert.That(finish, Does.Contain("if (_rootOrder.Capacity <= KeptFrames) _spareOrder = _rootOrder;"));
+            Assert.That(finish.IndexOf("Array.Clear(_stack", StringComparison.Ordinal), Is.LessThan(finish.IndexOf("_spareStack = _stack", StringComparison.Ordinal)), "emptied before it is kept");
+            Assert.That(Method(source, "static void DropTypeCaches()"), Does.Contain("_spareStack = _spareDeferred = null;"), "and let go of on Application.lowMemory");
         }
 
         [Test]
@@ -437,7 +516,8 @@ namespace Bugsee.WrapperPolicy.Tests
             var drop = Method(source, "static void DropTypeCaches()");
             Assert.That(drop, Does.Contain("Types.Clear();"));
             Assert.That(drop, Does.Contain("RendererKinds.Clear();"));
-            Assert.That(Method(source, "void Finish()"), Does.Contain("_feed.Release();"), "the objects the feed lists are not held after the walk");
+            Assert.That(Method(source, "void Finish()"), Does.Contain("Array.Clear(_deferred, 0, _deferred.Length);"), "the root objects' frames are not held after the walk");
+            Assert.That(Method(source, "void Finish()"), Does.Contain("Array.Clear(_stack, 0, _stack.Length);"));
         }
     }
 }

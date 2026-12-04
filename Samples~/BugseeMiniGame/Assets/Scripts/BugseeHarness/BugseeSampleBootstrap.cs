@@ -215,6 +215,10 @@ namespace Bugsee.Sample
                     Bugsee.Relaunch(iosOptions);
                 else
                     Bugsee.Launch(appToken, iosOptions);
+                // BUGSEE_REPORT_AFTER_S = "8,16": uploads a manual report after each delay, as on Android.
+                var iosReportAfter = Environment.GetEnvironmentVariable("BUGSEE_REPORT_AFTER_S");
+                if (!string.IsNullOrEmpty(iosReportAfter))
+                    StartCoroutine(ReportAfter(iosReportAfter));
 #else
                 // Editor / unsupported: still call Launch (no-op bridge).
                 Bugsee.Launch(appToken);
@@ -447,6 +451,15 @@ namespace Bugsee.Sample
                         StartCoroutine(VhScaleE2E.Run(_e2eScenario == "vhscaleunsliced", VhScaleE2E.ParseCounts(ReadE2EValue("bugsee_vh_counts", "BUGSEE_E2E_VH_COUNTS")),
                             VhScaleE2E.ParseCeilings(ReadE2EValue("bugsee_vh_max_nodes", "BUGSEE_E2E_VH_MAX_NODES")),
                             ReadE2EValue("bugsee_vh_check_writer", "BUGSEE_E2E_VH_CHECK_WRITER") == "1"));
+                    }
+                    break;
+                case "vhscalepause":
+                    // Times what a pause of the player does to a running capture (the one read no frame slices): for each N of bugsee_vh_counts
+                    // (default 0,5000: the sample's own world as it stands, then 5000 synthetic objects) the rest of the walk is read at once, as on a pause.
+                    if (_e2ePhase == 0 && _e2eTimer >= 5f && (Bugsee.IsLaunched || _e2eTimer >= 60f))
+                    {
+                        _e2ePhase = 99;
+                        StartCoroutine(VhScaleE2E.RunPause(VhScaleE2E.ParseCounts(ReadE2EValue("bugsee_vh_counts", "BUGSEE_E2E_VH_COUNTS"), new[] { 0, 5000 })));
                     }
                     break;
                 case "vhscaleupload":

@@ -37,6 +37,8 @@ namespace Bugsee.Internal
         internal static int WriterChecks => Engine.WriterChecks;
         internal static int WriterMismatches => Engine.WriterMismatches;
         internal static string WriterMismatch => Engine.WriterMismatch;
+        /// <summary>Main thread: a capture is running (requested and not yet replied).</summary>
+        internal static bool IsBusy => Engine.IsBusy;
         static double _sliceMs = ManagedViewRequests.SliceMs(60);
         static bool _sceneChanged;
         static int _sliceFrame = -1;
@@ -275,6 +277,16 @@ namespace Bugsee.Internal
     /// before the next slice, so the first step that looks at it in a slice checks it (Unity null; inside a slice only the walk
     /// runs, so the answer holds until the slice ends) and a step that throws gives up that object's remaining children and
     /// nothing else. Objects move between slices: the snapshot is not one instant.
+    ///
+    /// One walk reads the tree and, at the levels with the 3D scene, the scene: a node that has a renderer or a world-space canvas gets
+    /// its scene object in the visit that adds the node (<see cref="ManagedViewSnapshot.AddSceneObject"/>, under the node's id), so every
+    /// box of the scene has its row in the tree, and a walk that a budget cuts leaves the same objects out of both.
+    ///
+    /// Order: root objects come before anything below them: every root object of every scene gets its node first (in hierarchy order),
+    /// then the walk goes down into the root objects' subtrees, the smaller first (<see cref="ManagedViewRootOrder"/>, by
+    /// <c>Transform.hierarchyCount</c>), depth-first inside each. One huge root object no longer takes the window from the rest. Nothing
+    /// is guaranteed to fit: a budget spent while the roots are listed leaves later roots out, and one spent early in the descent cuts
+    /// whichever subtree is being read. The children of every node are still read in hierarchy order, so the tree is the same as before.
     /// </summary>
     sealed class ManagedViewWalker : IManagedViewSource
     {
@@ -310,12 +322,11 @@ namespace Bugsee.Internal
             public CanvasContext Canvas;
             public int Count;             // children it had when last looked at: fewer now means an earlier sibling went away and the indexes shifted
             public int Slice;             // the slice Count was read in: nothing changes the scene inside a slice, so it is read once per slice
-            public Scene SceneHandle;     // a scene frame: the scene whose roots are listed
+            public bool Root;             // a root object's frame that waited for every root object to be listed (DeferRoot)
         }
 
         // Node count of the previous capture: the next snapshot and seen-set start at that size (ManagedViewSnapshotSizing).
         static int _lastNodeCount;
-        static int _lastFedCount; // and the renderers its tree fed to the scene read: the feed's list starts at that size
 
         readonly ManagedViewSnapshot _snapshot;
         readonly ManagedViewBudget _budget;
@@ -329,13 +340,21 @@ namespace Bugsee.Internal
         ManagedViewProjection _projection;
         bool _cameraAlive;                       // _camera != null, asked once per slice
         readonly bool _withNames;                // false (the default level): no object or scene name is read from the engine at all
-        bool _cut;                               // the budget stopped the tree (node count or deadline): the walk is unwinding
+        bool _cut;                               // the budget stopped the walk (node count or deadline): it is unwinding
         bool _stepRead;                          // the tree step in hand called into Unity before it found nothing left to read
         int _slice;                              // counts Step calls: what a frame read of its transform in this slice still holds
-        // What the tree walk hands to the 3D scene read (null when the capture carries no scene): the scene read walks only what the tree did not.
-        readonly ManagedViewSceneFeed<Renderer, GameObject, Transform> _feed;
-        Frame[] _stack = new Frame[32];
+        Frame[] _stack;
         int _sp;
+        // The subtrees of the root objects, waiting until every root object of every scene has its node; then pushed, the smallest on top.
+        Frame[] _deferred;
+        readonly ManagedViewRootOrder _rootOrder;
+        int _deferredNext;   // the next waiting subtree, by its place in the sorted order
+        bool _rootsSorted;
+        // The three above, emptied, kept for the next walk (main thread; a walk takes them when it starts and gives them back when it ends, so a
+        // walk that outlives another never shares them). Kept only up to KeptFrames each, and dropped on Application.lowMemory.
+        static Frame[] _spareStack, _spareDeferred;
+        static ManagedViewRootOrder _spareOrder;
+        const int KeptFrames = 1024;
         int _sceneIndex;
         int _root;
         bool _finished;
@@ -346,6 +365,11 @@ namespace Bugsee.Internal
         public ManagedViewWalker(ManagedViewBudget budget)
         {
             _budget = budget;
+            _stack = _spareStack ?? new Frame[32];
+            _deferred = _spareDeferred ?? new Frame[16];
+            _rootOrder = _spareOrder ?? new ManagedViewRootOrder();
+            _spareStack = _spareDeferred = null;
+            _spareOrder = null;
             var capacity = ManagedViewSnapshotSizing.Capacity(_lastNodeCount, budget.MaxNodes);
             _snapshot = ManagedViewHierarchy.Buffers.RentSnapshot(capacity); // (empty: a kept one was cleared when its reply was written)
             // (a small scene starts at the set's minimum, 1 KB)
@@ -353,12 +377,7 @@ namespace Bugsee.Internal
             _withNames = SceneGraphCaptureOption.SendsNames(budget.Level);
             _snapshot.EmitNames = _withNames;
             _snapshot.EmitBounds = SceneGraphCaptureOption.SendsPositions(budget.Level);
-            if (_snapshot.EmitBounds)
-            {
-                _snapshot.Scene = ManagedViewHierarchy.Buffers.RentScene();
-                _feed = new ManagedViewSceneFeed<Renderer, GameObject, Transform>(
-                    ManagedViewSnapshotSizing.FeedCapacity(_lastFedCount, budget.MaxNodes));
-            }
+            if (_snapshot.EmitBounds) _snapshot.Scene = ManagedViewHierarchy.Buffers.RentScene();
 
             if (!_lowMemoryHooked)
             {
@@ -371,8 +390,6 @@ namespace Bugsee.Internal
             _camera = Camera.main;
             _root = _snapshot.Add(ManagedViewSnapshot.NoParent, 0, null, "UnityPlayer", null);
             _snapshot.SetBounds(_root, 0, 0, _width, _height);
-            // No enabled camera: the scene read ends at once (no_camera), so the tree keeps its whole window instead of giving up 100 ms to it.
-            if (SceneGraphCaptureOption.SendsPositions(budget.Level) && Camera.allCamerasCount <= 0) _budget.KeepWholeTreeWindow();
             _budget.TryTake(1);
 
             // Scenes first, then the DontDestroyOnLoad scene (SceneManager never lists it; Bugsee's own dispatcher object lives
@@ -404,6 +421,8 @@ namespace Bugsee.Internal
         {
             Types.Clear();
             RendererKinds.Clear();
+            _spareStack = _spareDeferred = null;
+            _spareOrder = null;
         }
 
         static void OnSceneLoaded(Scene scene, LoadSceneMode mode) => ManagedViewHierarchy.NoteSceneChange();
@@ -417,6 +436,7 @@ namespace Bugsee.Internal
             {
                 scene.Incomplete = true;
                 if (scene.ObjectCount == 0 && scene.Skipped == null) scene.Skipped = ManagedViewSceneSnapshot.SkippedTimeBudget;
+                scene.ReadUnits = _snapshot.Count;
             }
 
             Finish();
@@ -427,17 +447,15 @@ namespace Bugsee.Internal
             if (_finished) return;
             _finished = true;
             _lastNodeCount = _snapshot.Count;
-            if (_feed != null)
-            {
-                _lastFedCount = _feed.Renderers.Count;
-                _feed.Release(); // (the scene read is over: the renderers and objects it lists are not held until the next capture)
-            }
             SceneManager.sceneLoaded -= OnSceneLoaded;
             SceneManager.sceneUnloaded -= OnSceneUnloaded;
             Array.Clear(_stack, 0, _stack.Length);
             _sp = 0;
-            Array.Clear(_unitStack, 0, _unitStack.Length);
-            _unitSp = 0;
+            Array.Clear(_deferred, 0, _deferred.Length); // (the walk is over: the transforms it listed are not held until the next capture)
+            _rootOrder.Clear();
+            if (_stack.Length <= KeptFrames) _spareStack = _stack;
+            if (_deferred.Length <= KeptFrames) _spareDeferred = _deferred;
+            if (_rootOrder.Capacity <= KeptFrames) _spareOrder = _rootOrder;
         }
 
         public bool Step(Func<bool> sliceExpired)
@@ -451,13 +469,18 @@ namespace Bugsee.Internal
             _projection = null;
             _cameraAlive = _camera != null;
             _slice++;
+            // The 3D scene's cameras and project data, once, before the walk's first node: the walk adds the scene's objects as it meets them.
+            if (_snapshot.Scene != null && !_sceneBegun) BeginScene(_snapshot.Scene);
+            else if (_snapshot.Scene != null && !_sceneObjects && !_sceneDone) LookForCamera(_snapshot.Scene); // one native call a slice while there is none
             if (!_treeDone)
             {
                 while (true)
                 {
                     if (_sp == 0)
                     {
-                        if (!StartNextScene()) { _treeDone = true; _snapshot.TreeComplete = true; break; } // TreeComplete: every cut is flagged where it happened (a node, a frame, the root)
+                        // Every scene's root objects first; then their subtrees, the smallest first. TreeComplete: every cut is flagged where it
+                        // happened (a node, a frame, the root).
+                        if (!StartNextScene() && !PushDeferredRoots()) { _treeDone = true; _snapshot.TreeComplete = true; break; }
                     }
                     else
                     {
@@ -469,10 +492,10 @@ namespace Bugsee.Internal
                         }
                         catch (Exception)
                         {
-                            // Destroyed under the walk, a missing script: this object's remaining children are lost, not the tree.
+                            // Destroyed under the walk, a missing script: this object's remaining children are lost, not the tree, and its node says so.
                             more = false;
                             _stepRead = true;
-                            if (_feed != null) _feed.MarkBroken(); // the scene read walks them itself
+                            _snapshot.SetTruncated(_stack[_sp - 1].Node);
                         }
 
                         if (!more)
@@ -494,24 +517,8 @@ namespace Bugsee.Internal
                 if (!_treeDone) return false;
             }
 
-            // The tree is read; the 3D scene follows, best effort, in the same slices (the main thread's share per frame is the same).
-            if (_snapshot.Scene != null && !_sceneDone)
-            {
-                if (sliceExpired()) return false;
-                var started = Stopwatch.GetTimestamp();
-                try { _sceneDone = SceneStep(sliceExpired); }
-                catch (Exception)
-                {
-                    // The scene is best effort: whatever was read stands, and the document says it is incomplete.
-                    _snapshot.Scene.Incomplete = true;
-                    if (_snapshot.Scene.ObjectCount == 0) _snapshot.Scene.Skipped = ManagedViewSceneSnapshot.SkippedError;
-                    _sceneDone = true;
-                }
-
-                _snapshot.Scene.MainMs += (Stopwatch.GetTimestamp() - started) * 1000.0 / Stopwatch.Frequency;
-                if (!_sceneDone) return false;
-            }
-
+            // The walk is over (read to its end, or cut and unwound): the 3D scene ends with it.
+            if (_snapshot.Scene != null) EndScene(_snapshot.Scene);
             Finish();
             return true;
         }
@@ -524,7 +531,7 @@ namespace Bugsee.Internal
                 if (_budget.IsExhausted || !_budget.TryTake(2))
                 {
                     _snapshot.SetTruncated(_root);
-                    FeedCut(null);
+                    Cut();
                     return false;
                 }
 
@@ -532,16 +539,14 @@ namespace Bugsee.Internal
                 try
                 {
                     var node = _snapshot.Add(_root, scene.handle, "scene-" + scene.handle, "Scene", _withNames ? scene.name : null);
-                    if (!scene.isLoaded) { if (_feed != null) _feed.MarkBroken(); continue; } // unloaded since the walk began: an empty scene node, and the tree is flagged
+                    if (!scene.isLoaded) continue; // unloaded since the walk began: an empty scene node, and the tree is flagged
                     var roots = scene.GetRootGameObjects();
-                    _sceneRoots.Add(roots);
-                    Push(new Frame { Roots = roots, Node = node, Depth = 2, SceneHandle = scene });
+                    Push(new Frame { Roots = roots, Node = node, Depth = 2 });
                     return true;
                 }
                 catch (Exception)
                 {
                     // The scene went away: nothing below it.
-                    if (_feed != null) _feed.MarkBroken();
                 }
             }
 
@@ -554,18 +559,46 @@ namespace Bugsee.Internal
             _stack[_sp++] = frame;
         }
 
-        static bool SceneRootsUnchanged(Frame f) => SceneRootsUnchanged(f.SceneHandle, f.Roots);
-
-        static bool SceneRootsUnchanged(Scene scene, GameObject[] roots)
+        // The frame a root object's visit has just pushed for its children waits: the walk lists every root object of every scene before it
+        // goes into any subtree. The size of the root object's hierarchy (all its transforms) decides when its turn comes; it was alive a
+        // moment ago in this slice (its visit read its child count).
+        void DeferRoot()
         {
-            try
+            var frame = _stack[--_sp];
+            _stack[_sp] = default;
+            frame.Root = true;
+            int size;
+            try { size = frame.Transform.hierarchyCount; }
+            catch (Exception) { size = int.MaxValue; } // (unknown: after the others)
+            var index = _rootOrder.Add(size);
+            if (index == _deferred.Length) Array.Resize(ref _deferred, _deferred.Length * 2);
+            _deferred[index] = frame;
+        }
+
+        // Every root object has its node: the next waiting subtree goes on the stack, the smallest first, one at a time (the stack stays as deep
+        // as the hierarchy). False when none is left. After a cut the waiting subtrees are left out and each node says so, without a call into
+        // Unity (a pause's read must not go on asking thousands of root objects whether they still exist after its share is spent).
+        bool PushDeferredRoots()
+        {
+            var count = _rootOrder.Count;
+            if (_deferredNext >= count) return false;
+            if (_deferredNext == 0 && !_rootsSorted) { _rootOrder.Sort(); _rootsSorted = true; }
+            if (_cut)
             {
-                if (!scene.isLoaded) return true;
-                if (scene.rootCount != roots.Length) return false;
-                for (var i = 0; i < roots.Length; i++) if (roots[i] == null) return false; // one went away and another may have come: the count says nothing
-                return true;
+                for (; _deferredNext < count; _deferredNext++)
+                {
+                    var cut = _rootOrder.At(_deferredNext);
+                    _snapshot.SetTruncated(_deferred[cut].Node);
+                    _deferred[cut] = default;
+                }
+
+                return false;
             }
-            catch (Exception) { return false; }
+
+            var k = _rootOrder.At(_deferredNext++);
+            Push(_deferred[k]);
+            _deferred[k] = default;
+            return true;
         }
 
         // One unit of work on the top frame; false when the frame has no more children.
@@ -576,19 +609,16 @@ namespace Bugsee.Internal
             int node;
             if (f.Roots != null)
             {
-                if (f.Next >= f.Roots.Length)
-                {
-                    // Roots created since the scene was listed are not in this frame: the scene read would find them.
-                    if (_feed != null && !SceneRootsUnchanged(f)) _feed.MarkBroken();
-                    return false;
-                }
+                if (f.Next >= f.Roots.Length) return false; // (roots created since the scene was listed are not in the snapshot, in the tree nor in the scene)
 
                 var root = f.Roots[f.Next];
                 if (root != null && _host != null && root == _host.gameObject) { f.Next++; return true; }
                 node = f.Node;
-                if (_budget.IsExhausted) { _snapshot.SetTruncated(node); FeedCut(null); return false; }
+                if (_budget.IsExhausted) { _snapshot.SetTruncated(node); Cut(); return false; }
                 f.Next++;
+                var open = _sp;
                 if (Visit(root, null, 3, default, node)) _snapshot.SetTruncated(node);
+                if (_sp > open) DeferRoot(); // its subtree waits until every root object has its node
                 return true;
             }
 
@@ -598,16 +628,21 @@ namespace Bugsee.Internal
                 // The first look at this transform in this slice: frames went by since the last one, so it may be gone or have lost children.
                 // Inside a slice the walk only reads and no other code runs, so what is read here holds until the slice ends: the child count
                 // is not asked again for every child.
-                if (f.Transform == null) { _snapshot.SetTruncated(node); if (_feed != null) _feed.MarkBroken(); return false; } // destroyed between slices: its other children are lost
+                // Destroyed between slices: its other children are lost, and the node says so. A root object destroyed while it waited for its turn
+                // (games spawn and destroy root objects all the time, and the biggest wait longest) is dropped without the flag: its subtree went
+                // with it, unless a child was moved out first and under a node the walk had already passed, which is missed without a flag.
+                if (f.Transform == null) { if (!f.Root || f.Next > 0) _snapshot.SetTruncated(node); _stepRead = true; return false; }
                 var childCount = f.Transform.childCount;
-                if (_feed != null && childCount < f.Count) _feed.MarkBroken(); // a child went away: the next one is not at the index the walk holds
+                // A child went away: when the walk had already read some children, the next one is not at the index it holds and one is skipped.
+                // (A frame not started yet, a root object's that waited for its turn, reads all that are left.)
+                if (childCount < f.Count && f.Next > 0) _snapshot.SetTruncated(node);
                 f.Count = childCount;
                 f.Slice = _slice;
                 _stepRead = true;
             }
 
             if (f.Next >= f.Count) return false;
-            if (_budget.IsExhausted) { _snapshot.SetTruncated(node); FeedCut(null); return false; }
+            if (_budget.IsExhausted) { _snapshot.SetTruncated(node); Cut(); return false; }
             var childTransform = f.Transform.GetChild(f.Next++);
             var depth = f.Depth + 1;
             var canvas = f.Canvas;
@@ -625,23 +660,13 @@ namespace Bugsee.Internal
             if (!go.activeInHierarchy) return false;
             int id;
             try { id = go.GetInstanceID(); }
-            catch (Exception) { if (_feed != null) _feed.MarkBroken(); return false; }
-            if (!_seen.Add(id))
-            {
-                // read already (moved between slices): neither a node nor budget. It moved under the walk, so the feed (what was seen where)
-                // is no longer the tree the scene read would find: the scene read walks it itself.
-                if (_feed != null) _feed.MarkBroken();
-                return false;
-            }
+            catch (Exception) { return false; }
+            if (!_seen.Add(id)) return false; // read already (moved between slices): neither a node nor budget
             if (!_budget.TryTakeAfterCheck(depth))
             {
-                // Out of nodes or time (permanent: the rest of the scene is the scene read's), or below the depth limit (the walk goes on, so
-                // the tree is not a prefix of the scene: the scene read walks it all).
-                if (_feed != null)
-                {
-                    if (_budget.IsExhausted) FeedCut(go); else _feed.MarkBroken();
-                }
-
+                // Out of nodes (permanent: the walk unwinds), or below the depth limit (the walk goes on with the siblings). Either way neither
+                // this object nor anything below it is in the tree or in the scene.
+                if (_budget.IsExhausted) Cut();
                 return true;
             }
 
@@ -650,23 +675,24 @@ namespace Bugsee.Internal
             int node;
             Canvas own;
             Renderer renderer;
+            Type rendererType;
             try
             {
                 // Object.name allocates a string per read (and is the costliest single read of a node), so it is read only when the
                 // level asks for names. Without it the node is still labelled: by its class (below) and its component list.
                 var name = _withNames ? go.name : null;
-                var className = ReadComponents(go, ref transform, out own, out renderer);
+                var className = ReadComponents(go, ref transform, out own, out renderer, out rendererType);
                 if (className == null) className = transform is RectTransform ? "RectTransform" : "GameObject";
                 node = _snapshot.Add(parent, id, null, className, name);
                 for (var i = 0; i < _nameCount; i++) _snapshot.AddComponent(node, NameBuffer[i]);
-                // The layer is the scene read's to ask, and only of a renderer it finds drawn: the tree does not pay for it.
-                if (_feed != null) _feed.Visited((object)renderer != null, renderer, go, id);
             }
             catch (Exception)
             {
-                if (_feed != null) _feed.MarkBroken();
-                return false;
+                return true; // left out (neither in the tree nor in the scene): the caller marks itself truncated
             }
+
+            // The 3D scene: this node's object, in this visit (so its box is under the node's id; a node the walk does not reach has neither).
+            if (_sceneObjects && ((object)renderer != null || (object)own != null)) ReadSceneObject(go, node, own, renderer, rendererType);
 
             try
             {
@@ -693,39 +719,15 @@ namespace Bugsee.Internal
             }
             catch (Exception)
             {
-                // Keep what this object has; its siblings are read by the caller.
-                if (_feed != null) _feed.MarkBroken(); // (its children may not have been walked)
+                // Keep what this object has (its children may not be read: the node says so); its siblings are read by the caller.
+                _snapshot.SetTruncated(node);
             }
 
             return false;
         }
 
-        // The budget stopped the tree: records, for the scene read, everything the tree has not visited, in the order the scene read walks it
-        // (the node that was refused, the rest of each open frame from the innermost out, the scenes not started). Nothing is visited after the cut.
-        void FeedCut(GameObject refused)
-        {
-            _cut = true;
-            if (_feed == null || !_feed.BeginCut(_sceneIndex)) return;
-            if (refused != null) _feed.AddRemaining(refused.transform, -1);
-            for (var i = _sp - 1; i >= 0; i--)
-            {
-                var f = _stack[i];
-                if (f.Roots != null)
-                {
-                    if (!SceneRootsUnchanged(f)) { _feed.MarkBroken(); return; } // a root was created since the scene was listed: the scene read lists them again
-                    for (var k = f.Next; k < f.Roots.Length; k++)
-                    {
-                        var root = f.Roots[k];
-                        if (root == null || (_host != null && root == _host.gameObject)) continue;
-                        _feed.AddRemaining(root.transform, -1);
-                    }
-                }
-                else if (f.Transform != null)
-                {
-                    _feed.AddRemaining(f.Transform, f.Next);
-                }
-            }
-        }
+        // The budget stopped the walk: nothing is visited after it (each open frame is looked at once more on the way out, to mark its node).
+        void Cut() => _cut = true;
 
         // Screen Space - Overlay lays out in screen pixels. Screen Space - Camera with no camera assigned renders as overlay too, so it
         // is read as one. World Space is projected by its event camera, or the main camera when it has none.
@@ -811,13 +813,13 @@ namespace Bugsee.Internal
         }
 
         // ------------------------------------------------------------------------------------------------------------------
-        // The 3D scene (the Scene levels of SceneGraphCapture): the cameras, then every renderer drawn last frame and every world-space canvas, read as
-        // plain values (ManagedViewSceneSnapshot); the conversion to the wire's convention, the selection by view volume and the JSON are the
-        // worker's. The enumeration is the sliced part: a unit is one subtree read with a single GetComponentsInChildren call, and a
-        // transform with many children is split into its children, so no single call is larger than a small subtree.
+        // The 3D scene (the Scene levels of SceneGraphCapture): the cameras, then every renderer drawn last frame and every world-space canvas,
+        // read as plain values (ManagedViewSceneSnapshot) by the tree's own walk, in the visit of the node the object is on; the conversion to the
+        // wire's convention, the selection by view volume and the JSON are the worker's.
         // ------------------------------------------------------------------------------------------------------------------
 
-        // Objects read at most (twice what a reply carries): the rest cannot be sent, and the document says it is incomplete.
+        // Objects read at most (twice what a reply carries): the rest cannot be sent, and the document says it is incomplete. (Above the node
+        // ceiling: a walk meets it only with a ceiling raised for a measurement.)
         const int MaxSceneObjectsRead = ManagedViewSceneJson.DefaultMaxObjects * 2;
 
         static readonly Dictionary<Type, SceneObjectKind> RendererKinds = new Dictionary<Type, SceneObjectKind>();
@@ -828,170 +830,88 @@ namespace Bugsee.Internal
         static readonly float[] CameraRect = new float[4];
         static readonly float[] IdentityMatrix = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
 
-        // A transform the scene read is walking: the index of its next child (-1: not read yet), and its child count as read in `Slice`
-        // (nothing changes the scene inside a slice, so the count and the transform's being alive are asked once per slice, not per child).
-        struct Unit
-        {
-            public Transform Transform;
-            public int Next;
-            public int Count;
-            public int Slice;
-        }
-
-        Unit[] _unitStack = new Unit[64];
-        int _unitSp;
-        int _sceneChecks;
-        // The scene read's deadline is asked at the first step of a slice and then every this many steps (a step is a few microseconds, the
-        // deadline 290 ms); the slice is asked after every step that read something.
-        const int SceneDeadlineStride = 8;
-        readonly List<Transform> _resumeNodes = new List<Transform>(); // seeding only: what the feed hands over, moved onto _unitStack
-        readonly List<int> _resumeNext = new List<int>();
-        Canvas[] _canvases;
-        int _canvasIndex;
+        bool _sceneBegun;
+        bool _sceneObjects; // the walk adds scene objects: the scene has a camera (with none nothing qualifies) and the read has not failed
         bool _sceneDone;
-        readonly List<GameObject[]> _sceneRoots = new List<GameObject[]>(); // the roots of each scene the tree started, by start order (the same index as _scenes while the feed is not broken)
-        bool _useFeed;
-        bool _feedTailChecked;
-        bool _unitTailPending; // transforms were walked and the limits have not been checked since the last of them
-        int _feedIndex;
-        int _scenePhase; // 0 cameras and seeding, 1 enumerating the units, 2 the canvases
         int _sceneSeen;
 
-        // True when the scene is complete (or has been given up). Main thread; one unit of work per check of the slice.
-        bool SceneStep(Func<bool> sliceExpired)
+        // Before the walk's first node: the cameras, the simulation's speed and frame, the project's layer names.
+        void BeginScene(ManagedViewSceneSnapshot scene)
         {
-            var scene = _snapshot.Scene;
-            _sceneChecks = SceneDeadlineStride - 1; // the first check of every slice reads the clock
-            if (_scenePhase == 0)
+            _sceneBegun = true;
+            var started = Stopwatch.GetTimestamp();
+            try
             {
-                ManagedViewDiagnostics.LastSceneFeedUsed = false;
                 ReadCameras(scene);
                 scene.TimeScale = Time.timeScale;
                 scene.Frame = Time.frameCount;
                 var names = new string[32];
                 for (var i = 0; i < names.Length; i++) names[i] = LayerMask.LayerToName(i);
                 scene.LayerNames = names;
-                if (scene.CameraCount == 0)
-                {
-                    // The selection is "drawn by a camera": with none, nothing qualifies, and that is a complete, empty scene.
-                    scene.Skipped = ManagedViewSceneSnapshot.SkippedNoCamera;
-                    return true;
-                }
-
-                SeedUnits(scene);
-                _scenePhase = 1;
-                if (sliceExpired()) return false;
+                // The selection is "drawn by a camera": with none, nothing qualifies, and that is a complete, empty scene.
+                if (scene.CameraCount == 0) scene.Skipped = ManagedViewSceneSnapshot.SkippedNoCamera;
+                else _sceneObjects = true;
             }
-
-            if (_scenePhase == 1)
+            catch (Exception)
             {
-                // First the renderers the tree walk already found (no second read of those objects), then the part of the scene the tree
-                // did not reach, walked as before.
-                var fed = _useFeed ? _feed.Renderers : null;
-                while (fed != null && _feedIndex < fed.Count)
-                {
-                    if (SceneLimitDue(scene)) return true;
-                    var entry = fed[_feedIndex++];
-                    try { ReadFed(scene, entry); }
-                    catch (Exception)
-                    {
-                        // A renderer destroyed under the read: it is not in the scene.
-                    }
-
-                    if (sliceExpired()) return false;
-                }
-
-                // (the old walk checked the limits before every step and its own stack was still open after the last object, so a limit reached
-                // by the very last object, or an expired scene time with nothing read, counted too)
-                if (fed != null && !_feedTailChecked)
-                {
-                    _feedTailChecked = true;
-                    if (_unitSp == 0 && SceneLimitReached(scene)) return true;
-                }
-
-                while (_unitSp > 0)
-                {
-                    if (SceneLimitDue(scene)) return true;
-
-                    _unitTailPending = true;
-                    bool read;
-                    try { read = ReadUnit(scene); }
-                    catch (Exception)
-                    {
-                        // An object destroyed under the read, a missing script: this transform's remaining children are lost.
-                        if (_unitSp > 0) DropUnit();
-                        read = true;
-                    }
-
-                    // (a step that only dropped a transform whose children are all read made no call into Unity: the clock is asked after
-                    // the next step that does)
-                    if (read && sliceExpired()) return false;
-                }
-
-                // The limits once more when the last transform is done (in this slice or an earlier one): the old walk always had a step
-                // after its last read, which checked them, so a limit reached by the very last object, or a deadline that passed during the
-                // last steps (the clock is read only every SceneDeadlineStride-th step), ends the read as it always did.
-                if (_unitTailPending)
-                {
-                    _unitTailPending = false;
-                    if (SceneLimitReached(scene)) return true;
-                }
-
-                _scenePhase = 2;
-                if (sliceExpired()) return false;
+                // The scene is best effort: the tree is walked without it, and the document says why it is empty.
+                scene.Incomplete = true;
+                if (scene.Skipped == null) scene.Skipped = ManagedViewSceneSnapshot.SkippedError;
             }
 
-            // Phase 2: the world-space and camera canvases, one per step.
-            if (_canvases == null)
+            scene.MainMs += (Stopwatch.GetTimestamp() - started) * 1000.0 / Stopwatch.Frequency;
+        }
+
+        // There was no camera when the walk began (nothing qualifies without one): one enabled since makes the scene read from here on. The
+        // objects of the nodes read before it are missing, so the scene is incomplete, not "no_camera".
+        void LookForCamera(ManagedViewSceneSnapshot scene)
+        {
+            if (scene.Skipped != ManagedViewSceneSnapshot.SkippedNoCamera) return; // (a scene that failed to begin stays as it is)
+            try
             {
-                // The objects were read over several frames: the cameras are read again, so the selection uses where they ended up.
-                try { scene.ClearCameras(); ReadCameras(scene); }
-                catch (Exception) { scene.Incomplete = true; }
-
-                if (_budget.SceneExpired)
-                {
-                    // No time left for the canvases: the scene is a part of what there is.
-                    scene.Incomplete = true;
-                    return true;
-                }
-
-#if UNITY_2022_2_OR_NEWER
-                _canvases = UnityEngine.Object.FindObjectsByType<Canvas>(FindObjectsSortMode.None);
-#else
-                _canvases = UnityEngine.Object.FindObjectsOfType<Canvas>();
-#endif
-                _canvasIndex = 0;
-                if (sliceExpired()) return false;
+                if (Camera.allCamerasCount <= 0) return;
+                scene.ClearCameras();
+                ReadCameras(scene);
+                if (scene.CameraCount == 0) return;
+                scene.Skipped = null;
+                scene.Incomplete = true;
+                _sceneObjects = true;
             }
+            catch (Exception) { }
+        }
 
-            while (_canvasIndex < _canvases.Length)
-            {
-                if (_budget.SceneExpired || scene.ObjectCount >= MaxSceneObjectsRead) { scene.Incomplete = true; return true; }
-                try { ReadCanvas(scene, _canvases[_canvasIndex++]); }
-                catch (Exception) { scene.Incomplete = true; /* the canvases that were not read are missing: the counts are not exact */ }
-                if (sliceExpired()) return false;
-            }
-
+        // The walk is over. The objects were read over several frames: the cameras are read again, so the selection uses where they ended up.
+        // Whatever the walk left out (a cut) the worker marks in the scene from the tree's own flags (ManagedViewSnapshot.MarkSceneIncompleteWhereTreeIs).
+        void EndScene(ManagedViewSceneSnapshot scene)
+        {
+            if (_sceneDone) return;
+            _sceneDone = true;
+            scene.ReadUnits = _snapshot.Count;
+            if (!_sceneObjects) { LookForCamera(scene); return; } // (a camera enabled in the last slice: the scene is incomplete, not "no_camera")
+            var started = Stopwatch.GetTimestamp();
+            try { scene.ClearCameras(); ReadCameras(scene); }
+            catch (Exception) { scene.Incomplete = true; }
             scene.Seen = _sceneSeen;
-            return true;
+            scene.MainMs += (Stopwatch.GetTimestamp() - started) * 1000.0 / Stopwatch.Frequency;
         }
 
-        // Out of time (or of room) with objects unread: what was read is a part of the scene.
-        bool SceneLimitReached(ManagedViewSceneSnapshot scene)
+        // The scene object of the node just added: its renderer's, or its canvas's when it is a root canvas the world or a camera draws.
+        void ReadSceneObject(GameObject go, int node, Canvas canvas, Renderer renderer, Type rendererType)
         {
-            if (!_budget.SceneExpired && scene.ObjectCount < MaxSceneObjectsRead) return false;
-            scene.Incomplete = true;
-            if (scene.ObjectCount == 0) scene.Skipped = ManagedViewSceneSnapshot.SkippedTimeBudget;
-            Array.Clear(_unitStack, 0, _unitSp);
-            _unitSp = 0;
-            return true;
-        }
+            var scene = _snapshot.Scene;
+            var started = Stopwatch.GetTimestamp();
+            try
+            {
+                if ((object)renderer != null) ReadRenderer(scene, renderer, rendererType, go, node);
+                if ((object)canvas != null) ReadCanvas(scene, canvas, go, node);
+            }
+            catch (Exception)
+            {
+                // Destroyed under the read: this object is in the tree, not in the scene, and its node says something was left out.
+                _snapshot.SetTruncated(node);
+            }
 
-        // SceneLimitReached before a step of the enumeration: the object limit every time, the clock on every SceneDeadlineStride-th call.
-        bool SceneLimitDue(ManagedViewSceneSnapshot scene)
-        {
-            if (scene.ObjectCount < MaxSceneObjectsRead && (++_sceneChecks % SceneDeadlineStride) != 0) return false;
-            return SceneLimitReached(scene);
+            scene.MainMs += (Stopwatch.GetTimestamp() - started) * 1000.0 / Stopwatch.Frequency;
         }
 
         void ReadCameras(ManagedViewSceneSnapshot scene)
@@ -1043,140 +963,18 @@ namespace Bugsee.Internal
                 into[r * 4 + c] = m[r, c];
         }
 
-        void SeedUnits(ManagedViewSceneSnapshot scene)
-        {
-            _unitSp = 0;
-            var feed = _feed;
-            // A tree that is a clean prefix of the scene's walk (complete, or cut by the node count or the deadline) answers for what it
-            // visited; anything else (a level below the depth limit, a read that threw) and the scene is walked in full, as it always was.
-            if (feed != null && !feed.Broken && !ManagedViewDiagnostics.DisableSceneFeed && (feed.Cut || !_budget.Truncated) && StartedScenesUnchanged())
-            {
-                _useFeed = true;
-                ManagedViewDiagnostics.LastSceneFeedUsed = true;
-                scene.ReadUnits += feed.Units;
-                if (feed.Cut)
-                {
-                    SeedScenes(feed.ResumeSceneIndex);
-                    // what the tree left open (the transforms on its stack and the rest of the open scene's roots), on top of the scenes it did not start
-                    _resumeNodes.Clear();
-                    _resumeNext.Clear();
-                    feed.FillResumeStack(_resumeNodes, _resumeNext);
-                    for (var i = 0; i < _resumeNodes.Count; i++) PushUnit(_resumeNodes[i], _resumeNext[i]);
-                    _resumeNodes.Clear();
-                    _resumeNext.Clear();
-                }
-
-                return;
-            }
-
-            SeedScenes(0);
-        }
-
-        // A root created or destroyed in a scene the tree already listed (the open frame is checked as it finishes or at the cut): the feed does not have it.
-        bool StartedScenesUnchanged()
-        {
-            try
-            {
-                for (var i = 0; i < _sceneRoots.Count && i < _scenes.Count; i++)
-                {
-                    var scene = _scenes[i];
-                    if (!scene.isLoaded) return false;
-                    if (!SceneRootsUnchanged(scene, _sceneRoots[i])) return false;
-                }
-
-                return true;
-            }
-            catch (Exception) { return false; }
-        }
-
-        // The roots of the loaded scenes from index `from` on, pushed so the first scene's first root is read first.
-        void SeedScenes(int from)
-        {
-            for (var i = _scenes.Count - 1; i >= from; i--)
-            {
-                var scene = _scenes[i];
-                if (!scene.isLoaded) continue;
-                GameObject[] roots;
-                try { roots = scene.GetRootGameObjects(); }
-                catch (Exception) { continue; }
-                for (var k = roots.Length - 1; k >= 0; k--)
-                {
-                    var root = roots[k];
-                    if (root == null || (_host != null && root == _host.gameObject)) continue;
-                    PushUnit(root.transform, -1);
-                }
-            }
-        }
-
-        // One transform per step: its own renderer and its child count, then its next child pushed. A step is a few native calls whatever
-        // the size of the sub-tree, so a slice always ends within a handful of microseconds of its limit. False when the step made no call
-        // into Unity (it dropped a transform whose children are all read, and whose count was read earlier in this slice).
-        bool ReadUnit(ManagedViewSceneSnapshot scene)
-        {
-            // By reference: advanced in place. Nothing of `u` is used after a push (the stack may move).
-            ref var u = ref _unitStack[_unitSp - 1];
-            var t = u.Transform;
-            if (u.Next < 0)
-            {
-                // First visit: this transform's own renderer, and how many children it has.
-                scene.ReadUnits++;
-                if (t == null) { DropUnit(); return true; }
-                var go = t.gameObject;
-                if (!go.activeInHierarchy) { DropUnit(); return true; }
-                var count = t.childCount;
-                u.Next = 0;
-                u.Count = count;
-                u.Slice = _slice;
-                if (t.TryGetComponent<Renderer>(out var own)) ReadRenderer(scene, own, go, 0, false);
-                // No children: done with it now, not in a step of its own. (After the renderer: a read that throws drops this transform, as
-                // it always did, and not its parent. ReadRenderer does not touch the stack.)
-                if (count == 0) DropUnit();
-                return true;
-            }
-
-            var looked = false;
-            if (u.Slice != _slice)
-            {
-                // The first look in this slice (a transform left over from an earlier slice, or handed over by the tree walk).
-                if (t == null) { DropUnit(); return true; }
-                u.Count = t.childCount;
-                u.Slice = _slice;
-                looked = true;
-            }
-
-            if (u.Next >= u.Count) { DropUnit(); return looked; }
-            var child = t.GetChild(u.Next++);
-            PushUnit(child, -1);
-            return true;
-        }
-
-        void PushUnit(Transform transform, int next)
-        {
-            if (_unitSp == _unitStack.Length) Array.Resize(ref _unitStack, _unitStack.Length * 2);
-            _unitStack[_unitSp++] = new Unit { Transform = transform, Next = next };
-        }
-
-        // (the slot is emptied, as the list this stack replaces emptied it: a finished transform is not held for the rest of the read)
-        void DropUnit() => _unitStack[--_unitSp] = default;
-
-        // A renderer the tree walk found: its object and the object's id were read there, the layer is read here (when it is drawn).
-        void ReadFed(ManagedViewSceneSnapshot scene, ManagedViewSceneFeed<Renderer, GameObject, Transform>.Entry entry)
-        {
-            if (entry.Renderer == null) return; // destroyed since the tree read it: the walk would not have found it
-            ReadRenderer(scene, entry.Renderer, entry.Owner, entry.Id, true);
-        }
-
-        // `r` is alive (the caller found it in this step, or checked). `go` is its object (the caller has it); the object's id is read here
-        // unless the caller has that too. The layer is read here, of a renderer that is drawn.
-        void ReadRenderer(ManagedViewSceneSnapshot scene, Renderer r, GameObject go, int id, bool idKnown)
+        // `r` is alive (GetComponents returned it in this visit) and `go` is its object, whose node is `node`. `type` is the renderer's type when
+        // ReadComponents asked for it; null for a MeshRenderer, which it recognised by a type test. The layer is read here, of a renderer that is drawn.
+        void ReadRenderer(ManagedViewSceneSnapshot scene, Renderer r, Type type, GameObject go, int node)
         {
             _sceneSeen++;
             scene.ReadRenderers++;
             if (!r.isVisible) return; // not drawn last frame (a disabled renderer, a culled one): not in a "visible" scene
-            if (!idKnown) id = go.GetInstanceID();
+            if (scene.ObjectCount >= MaxSceneObjectsRead) { scene.Incomplete = true; return; }
             var layer = go.layer;
 
-            var kind = KindOf(r.GetType(), out var worldBox);
+            var worldBox = false;
+            var kind = (object)type == null ? SceneObjectKind.Mesh : KindOf(type, out worldBox);
             float cx, cy, cz, sx, sy, sz;
             float[] matrix;
             if (worldBox)
@@ -1201,7 +999,7 @@ namespace Bugsee.Internal
                 matrix = Matrix16;
             }
 
-            scene.AddObject(id, kind, layer, 0, matrix, cx, cy, cz, sx, sy, sz);
+            _snapshot.AddSceneObject(node, kind, layer, 0, matrix, cx, cy, cz, sx, sy, sz);
         }
 
         // The kind from the renderer's type or the first base type that is known; a type name is matched, so a module that is not part of the
@@ -1237,10 +1035,11 @@ namespace Bugsee.Internal
         }
 
         // World-space and screen-space-camera canvases are planes in the scene; an overlay canvas (and a camera canvas without a camera) is
-        // drawn straight onto the screen and has no position in the world: its elements stay in the tree with their bounds.
-        void ReadCanvas(ManagedViewSceneSnapshot scene, Canvas canvas)
+        // drawn straight onto the screen and has no position in the world: its elements stay in the tree with their bounds. `canvas` is alive
+        // (GetComponents returned it in this visit) and `go` is its object, whose node is `node`.
+        void ReadCanvas(ManagedViewSceneSnapshot scene, Canvas canvas, GameObject go, int node)
         {
-            if (canvas == null || !canvas.isRootCanvas || !canvas.enabled) return;
+            if (!canvas.isRootCanvas || !canvas.enabled) return;
             _sceneSeen++;
             var mode = canvas.renderMode;
             var drawnBy = 0;
@@ -1254,11 +1053,10 @@ namespace Bugsee.Internal
 
             var rt = canvas.transform as RectTransform;
             if (rt == null) return;
+            if (scene.ObjectCount >= MaxSceneObjectsRead) { scene.Incomplete = true; return; }
             var rect = rt.rect;
             CopyMatrix(rt.localToWorldMatrix, Matrix16);
-            var go = canvas.gameObject;
-            scene.AddObject(
-                go.GetInstanceID(), SceneObjectKind.Ui, go.layer, drawnBy, Matrix16, rect.center.x, rect.center.y, 0f, rect.width, rect.height, 0f);
+            _snapshot.AddSceneObject(node, SceneObjectKind.Ui, go.layer, drawnBy, Matrix16, rect.center.x, rect.center.y, 0f, rect.width, rect.height, 0f);
         }
 
         // Fills NameBuffer with the component type names (up to the shown limit; _nameCount of them) and returns the type name of the
@@ -1266,8 +1064,9 @@ namespace Bugsee.Internal
         // several share it (ManagedViewLabel: the app's own script, then a uGUI control, then any other component, then a MeshFilter).
         // The rank comes with the type from the per-type cache, so the choice is one integer comparison per component. Type names only: no component is asked for a value, so a Text, an input
         // field or a TextMeshPro label contributes its class and never what it shows. The one GetComponents call also finds the Transform
-        // (when the caller does not have it), the first Canvas and the first Renderer, so no further native lookup is made for them (each
-        // costs about as much as the list itself).
+        // (when the caller does not have it), the first Canvas and the first Renderer with its type (null for a MeshRenderer, known by its
+        // type test), so no further native lookup is made for them (each costs about as much as the list itself), and the 3D scene asks no
+        // second GetType of the renderer.
         //
         // Object.GetType is the expensive part of a component (a locked lookup of the Type object in IL2CPP: about 0.4 us on a HONOR
         // WOD-LX1, where a type test is about 0.02), so it is asked only of what three type tests do not settle: the object's own
@@ -1275,7 +1074,7 @@ namespace Bugsee.Internal
         // most objects of a 3D scene consist of. MeshFilter and CanvasRenderer are sealed; a MeshRenderer cannot be subclassed into
         // something an object carries (Unity adds only MonoBehaviour-derived user types), so the test names exactly what GetType would.
         // Every other type goes through GetType and the per-type cache (Types: its name, since Type.Name allocates, and its kind).
-        static string ReadComponents(GameObject go, ref Transform transform, out Canvas canvas, out Renderer renderer)
+        static string ReadComponents(GameObject go, ref Transform transform, out Canvas canvas, out Renderer renderer, out Type rendererType)
         {
             var components = ComponentBuffer;
             go.GetComponents(typeof(Component), components);
@@ -1285,6 +1084,7 @@ namespace Bugsee.Internal
             var bestRank = 0;
             canvas = null;
             renderer = null;
+            rendererType = null;
             for (var i = 0; i < count; i++)
             {
                 var component = components[i];
@@ -1311,7 +1111,8 @@ namespace Bugsee.Internal
                 }
                 else
                 {
-                    var info = Types.Of(component.GetType());
+                    var type = component.GetType();
+                    var info = Types.Of(type);
                     switch (info.Kind)
                     {
                         case KindTransform:
@@ -1323,7 +1124,7 @@ namespace Bugsee.Internal
                             if ((object)canvas == null) canvas = (Canvas)component;
                             break;
                         case KindRenderer:
-                            if ((object)renderer == null) renderer = (Renderer)component;
+                            if ((object)renderer == null) { renderer = (Renderer)component; rendererType = type; }
                             break;
                         case KindBareScript:
                             // A component that is exactly a MonoBehaviour has no script class: a missing script. GetComponents gives null for
