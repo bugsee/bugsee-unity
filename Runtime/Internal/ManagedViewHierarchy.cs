@@ -110,7 +110,8 @@ namespace Bugsee.Internal
         // The base slice, 5% of a frame: of the display's (or Application.targetFrameRate's) frame, or of the game's real frame when that is
         // longer (smoothed, since a game that renders at 30 fps on a 60 Hz display has 33 ms frames, and the hitch this capture must not
         // cause is a share of those). The engine gives a slice up to twice this (10% of the same frame) when the walk needs it
-        // (ManagedViewSliceShare), and reads the frame back from it, so both shares are of the frame measured here.
+        // (ManagedViewSliceShare), and reads the frame back from it, so both shares are of the frame measured here. That frame includes the
+        // walk's own slice (as it did at 5%): 10% of it is about 11% of the frame the game would have had without the capture.
         static double SliceMs()
         {
             if (ManagedViewDiagnostics.SliceMsOverride > 0) return ManagedViewDiagnostics.SliceMsOverride;
@@ -358,13 +359,10 @@ namespace Bugsee.Internal
         static Frame[] _spareStack, _spareDeferred;
         static ManagedViewRootOrder _spareOrder;
         const int KeptFrames = 1024;
-        // The walk's progress, for the share of the frame its slices get (IManagedViewProgress, ManagedViewSliceShare): kept per subtree, not
-        // per node. The units are the transforms of the root objects' subtrees (Transform.hierarchyCount, read once per root object anyway).
-        long _unitsWaiting;  // the units of the subtrees that wait for their turn
-        long _unitsPassed;   // the units of finished subtrees that gave no node (inactive, below the depth limit, read already)
-        int _subtreeUnits;   // the units of the subtree being read, and the node count when it started
-        int _subtreeStart;
-        bool _unitsUnknown;  // a root object's size could not be read: the walk cannot tell what is left
+        // The walk's progress, for the share of the frame its slices get (IManagedViewProgress, ManagedViewSliceShare): kept per root subtree,
+        // and per object the walk skips with its subtree (inactive, below the depth limit), never per node read. The units are the transforms
+        // of the root objects' subtrees (Transform.hierarchyCount, read once per root object anyway, and once per skipped object).
+        readonly ManagedViewWalkProgress _progress = new ManagedViewWalkProgress();
         int _sceneIndex;
         int _root;
         bool _finished;
@@ -372,7 +370,7 @@ namespace Bugsee.Internal
 
         public ManagedViewSnapshot Snapshot => _snapshot;
 
-        public long UnitsDone => _snapshot.Count + _unitsPassed;
+        public long UnitsDone => _progress.Done(_snapshot.Count);
 
         // What is left: the waiting subtrees, the rest of the one being read, and (while the scenes' root objects are listed) one unit for each
         // root object not listed yet (a lower bound: their subtrees are not known until they are listed). No more nodes than the ceiling allows.
@@ -380,11 +378,8 @@ namespace Bugsee.Internal
         {
             get
             {
-                if (_finished || _treeDone || _cut) return 0;
-                if (_unitsUnknown) return -1;
-                long left = _unitsWaiting + Math.Max(0, _subtreeUnits - (_snapshot.Count - _subtreeStart));
-                if (_sp > 0 && _stack[_sp - 1].Roots != null) left += Math.Max(0, _stack[_sp - 1].Roots.Length - _stack[_sp - 1].Next);
-                return Math.Min(left, Math.Max(0, _budget.MaxNodes - _snapshot.Count));
+                var listing = _sp > 0 && _stack[_sp - 1].Roots != null ? _stack[_sp - 1].Roots.Length - _stack[_sp - 1].Next : 0;
+                return _progress.Left(_snapshot.Count, listing, _budget.MaxNodes, _finished || _treeDone || _cut);
             }
         }
 
@@ -473,6 +468,7 @@ namespace Bugsee.Internal
             if (_finished) return;
             _finished = true;
             _lastNodeCount = _snapshot.Count;
+            _progress.Finish(_snapshot.Count);
             SceneManager.sceneLoaded -= OnSceneLoaded;
             SceneManager.sceneUnloaded -= OnSceneUnloaded;
             Array.Clear(_stack, 0, _stack.Length);
@@ -596,9 +592,7 @@ namespace Bugsee.Internal
             int size;
             try { size = frame.Transform.hierarchyCount; }
             catch (Exception) { size = int.MaxValue; } // (unknown: after the others)
-            if (size == int.MaxValue) _unitsUnknown = true;
-            frame.Units = size > 1 && size != int.MaxValue ? size - 1 : 0;
-            _unitsWaiting += frame.Units;
+            frame.Units = _progress.RootDeferred(size);
             var index = _rootOrder.Add(size);
             if (index == _deferred.Length) Array.Resize(ref _deferred, _deferred.Length * 2);
             _deferred[index] = frame;
@@ -625,11 +619,7 @@ namespace Bugsee.Internal
             }
 
             var k = _rootOrder.At(_deferredNext++);
-            // The subtree read until now is over: what of it gave no node is passed (the walk went through it).
-            _unitsPassed += Math.Max(0, _subtreeUnits - (_snapshot.Count - _subtreeStart));
-            _subtreeUnits = _deferred[k].Units;
-            _subtreeStart = _snapshot.Count;
-            _unitsWaiting -= _subtreeUnits;
+            _progress.SubtreeStarted(_deferred[k].Units, _snapshot.Count); // (the subtree read until now is over)
             Push(_deferred[k]);
             _deferred[k] = default;
             return true;
@@ -691,7 +681,7 @@ namespace Bugsee.Internal
         bool Visit(GameObject go, Transform transform, int depth, CanvasContext canvas, int parent)
         {
             if ((object)transform == null && go == null) return false;
-            if (!go.activeInHierarchy) return false;
+            if (!go.activeInHierarchy) { if ((object)transform != null) PassOver(transform); return false; }
             int id;
             try { id = go.GetInstanceID(); }
             catch (Exception) { return false; }
@@ -701,6 +691,7 @@ namespace Bugsee.Internal
                 // Out of nodes (permanent: the walk unwinds), or below the depth limit (the walk goes on with the siblings). Either way neither
                 // this object nor anything below it is in the tree or in the scene.
                 if (_budget.IsExhausted) Cut();
+                else if ((object)transform != null) PassOver(transform);
                 return true;
             }
 
@@ -758,6 +749,15 @@ namespace Bugsee.Internal
             }
 
             return false;
+        }
+
+        // An object the walk skips with everything below it (inactive, below the depth limit): its hierarchy is done, not work still to do
+        // (an object pool of thousands of inactive objects costs the walk one read each, and must not raise the share of the frame). One
+        // native call per skipped object; none for a node that is read. A root object (no transform here) was never counted.
+        void PassOver(Transform transform)
+        {
+            try { _progress.PassedOver(transform.hierarchyCount); }
+            catch (Exception) { /* not credited: the subtree's end settles it */ }
         }
 
         // The budget stopped the walk: nothing is visited after it (each open frame is looked at once more on the way out, to mark its node).

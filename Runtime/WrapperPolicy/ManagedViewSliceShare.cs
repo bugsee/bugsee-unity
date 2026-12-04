@@ -30,7 +30,9 @@ namespace Bugsee.WrapperPolicy
     ///
     /// The cost of a unit is the main-thread time of the walk's slices divided by the units they did, over every slice but the first (the
     /// first carries the start of the walk: the cameras, the scene list, cold caches); no share above the base is given before
-    /// <see cref="MinSamples"/> slices were measured, so one noisy slice never raises it. Pure: one per capture, nothing allocated per slice.
+    /// <see cref="MinSamples"/> slices were measured, so one noisy slice never raises it. The time of a slice includes what every slice does
+    /// once (the secure rectangles, the cameras' matrices), so with short slices the cost of a unit is a little high and the share leans
+    /// up, within the cap. Pure: one per capture, nothing allocated per slice.
     /// </summary>
     public sealed class ManagedViewSliceShare
     {

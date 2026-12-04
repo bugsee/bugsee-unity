@@ -520,42 +520,44 @@ namespace Bugsee.WrapperPolicy.Tests
             Assert.That(Method(source, "void Finish()"), Does.Contain("Array.Clear(_stack, 0, _stack.Length);"));
         }
 
-        // The share of the frame a slice takes (ManagedViewSliceShare) comes from what the walk reports of its progress. That bookkeeping is
-        // per root subtree, never per node: the per-node path (Visit, StepFrame) does not touch it, and the size of a subtree is the
-        // hierarchyCount the walk already reads once per root object for its order.
+        // The share of the frame a slice takes (ManagedViewSliceShare) comes from what the walk reports of its progress (ManagedViewWalkProgress,
+        // unit-tested in ManagedViewSliceShareTests). The walker feeds it per root subtree and per object it skips with its subtree, never per
+        // node read: the size of a root subtree is the hierarchyCount the walk already reads once per root object for its order, and an object
+        // skipped as inactive or below the depth limit is credited with its own hierarchyCount (one call per skipped object: an object pool
+        // of thousands of inactive objects would otherwise read as work still to do and raise the share for nothing).
         [Test]
-        public void TheWalkReportsItsProgressPerSubtree_WithNoPerNodeWork()
+        public void TheWalkReportsItsProgressPerSubtreeAndPerSkippedObject_NeverPerNodeRead()
         {
             var source = Walker();
             Assert.That(source, Does.Contain("sealed class ManagedViewWalker : IManagedViewSource, IManagedViewProgress"));
             var code = System.Text.RegularExpressions.Regex.Replace(source, @"//[^\n]*", string.Empty);
             var visit = Method(code, "bool Visit(GameObject go, Transform transform, int depth, CanvasContext canvas, int parent)");
             var stepFrame = Method(code, "bool StepFrame()");
-            foreach (var field in new[] { "_unitsWaiting", "_unitsPassed", "_subtreeUnits", "_subtreeStart", "_unitsUnknown", "UnitsLeft", "UnitsDone" })
-            {
-                Assert.That(visit, Does.Not.Contain(field), "nothing of the progress per node: " + field);
-                Assert.That(stepFrame, Does.Not.Contain(field), "nothing of the progress per step: " + field);
-            }
-
-            Assert.That(Count(code, ".hierarchyCount"), Is.EqualTo(1), "the subtree sizes are the one read the root order makes");
+            Assert.That(stepFrame, Does.Not.Contain("_progress"), "nothing of the progress per step");
+            Assert.That(stepFrame, Does.Not.Contain("PassOver("));
+            Assert.That(visit, Does.Not.Contain("_progress"), "a read node is counted by the snapshot's node count, not here");
+            // The two skips, and only they, credit the skipped object's hierarchy (not a root object: its subtree was never counted).
+            Assert.That(Count(visit, "PassOver("), Is.EqualTo(2));
+            Assert.That(visit, Does.Contain("if (!go.activeInHierarchy) { if ((object)transform != null) PassOver(transform); return false; }"));
+            Assert.That(visit, Does.Contain("if (_budget.IsExhausted) Cut();\n                else if ((object)transform != null) PassOver(transform);"),
+                "below the depth limit (not a cut: a cut ends the walk)");
+            var passOver = Method(code, "void PassOver(Transform transform)");
+            Assert.That(passOver, Does.Contain("_progress.PassedOver(transform.hierarchyCount);"));
+            Assert.That(passOver, Does.Contain("catch (Exception)"));
+            Assert.That(Count(code, ".hierarchyCount"), Is.EqualTo(2), "a root object's size for the order, and a skipped object's");
             var deferRoot = Method(code, "void DeferRoot()");
-            Assert.That(deferRoot, Does.Contain("if (size == int.MaxValue) _unitsUnknown = true;"), "a size that could not be read makes what is left unknown");
-            Assert.That(deferRoot, Does.Contain("frame.Units = size > 1 && size != int.MaxValue ? size - 1 : 0;"), "a root object's own node is already read");
-            Assert.That(deferRoot, Does.Contain("_unitsWaiting += frame.Units;"));
+            Assert.That(Count(deferRoot, ".hierarchyCount"), Is.EqualTo(1));
+            Assert.That(deferRoot, Does.Contain("frame.Units = _progress.RootDeferred(size);"), "the same read gives the order and the units (int.MaxValue: unknown)");
             var push = Method(code, "bool PushDeferredRoots()");
             var cutAt = push.IndexOf("if (_cut)", StringComparison.Ordinal);
             var next = push.IndexOf("var k = _rootOrder.At(_deferredNext++);", StringComparison.Ordinal);
-            Assert.That(push.Substring(cutAt, next - cutAt), Does.Not.Contain("_units"), "after a cut nothing is counted");
-            var settle = push.IndexOf("_unitsPassed += Math.Max(0, _subtreeUnits - (_snapshot.Count - _subtreeStart));", StringComparison.Ordinal);
-            var start = push.IndexOf("_subtreeUnits = _deferred[k].Units;", StringComparison.Ordinal);
-            Assert.That(settle, Is.GreaterThan(next), "the subtree read until now is settled when the next one starts");
-            Assert.That(start, Is.GreaterThan(settle));
-            Assert.That(push.IndexOf("_unitsWaiting -= _subtreeUnits;", StringComparison.Ordinal), Is.GreaterThan(start).And.LessThan(push.IndexOf("Push(_deferred[k]);", StringComparison.Ordinal)));
+            Assert.That(push.Substring(cutAt, next - cutAt), Does.Not.Contain("_progress"), "after a cut nothing is counted");
+            var started = push.IndexOf("_progress.SubtreeStarted(_deferred[k].Units, _snapshot.Count);", StringComparison.Ordinal);
+            Assert.That(started, Is.GreaterThan(next).And.LessThan(push.IndexOf("Push(_deferred[k]);", StringComparison.Ordinal)));
+            Assert.That(Method(code, "void Finish()"), Does.Contain("_progress.Finish(_snapshot.Count);"));
             var left = Method(code, "public long UnitsLeft");
-            Assert.That(left, Does.Contain("if (_finished || _treeDone || _cut) return 0;"));
-            Assert.That(left, Does.Contain("if (_unitsUnknown) return -1;"), "unknown: the engine slices at the base share");
-            Assert.That(left, Does.Contain("_budget.MaxNodes - _snapshot.Count"), "no more nodes than the ceiling allows");
-            Assert.That(code, Does.Contain("public long UnitsDone => _snapshot.Count + _unitsPassed;"));
+            Assert.That(left, Does.Contain("_progress.Left(_snapshot.Count, listing, _budget.MaxNodes, _finished || _treeDone || _cut)"));
+            Assert.That(code, Does.Contain("public long UnitsDone => _progress.Done(_snapshot.Count);"));
         }
 
         // The engine: the share is worked out once per slice, never for the pause's unsliced read, and the base slice is exactly the old one.

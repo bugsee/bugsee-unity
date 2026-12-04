@@ -154,6 +154,121 @@ namespace Bugsee.WrapperPolicy.Tests
             Assert.That(empty.Share(5000, 250, Frame60), Is.EqualTo(ManagedViewSliceShare.Base));
         }
 
+        // ---- the walk's progress (ManagedViewWalkProgress), as the walker feeds it ----
+
+        [Test]
+        public void TheUnitsLeftAreTheWaitingSubtreesAndTheRestOfTheOneBeingRead()
+        {
+            var p = new ManagedViewWalkProgress();
+            var nodes = 1;                              // the root node
+            nodes += 2;                                 // a scene node and its first root object
+            Assert.That(p.Left(nodes, 3, 8000, false), Is.EqualTo(3), "while listing: one unit per root object not listed yet");
+            var a = p.RootDeferred(101);                // 100 below the first root object
+            nodes += 3;                                 // the other three root objects, one with children
+            var b = p.RootDeferred(51);
+            Assert.That(a, Is.EqualTo(100));
+            Assert.That(b, Is.EqualTo(50));
+            Assert.That(p.Left(nodes, 0, 8000, false), Is.EqualTo(150));
+            Assert.That(p.Done(nodes), Is.EqualTo(nodes));
+            p.SubtreeStarted(b, nodes);                 // the smaller first
+            nodes += 20;
+            Assert.That(p.Left(nodes, 0, 8000, false), Is.EqualTo(130));
+            Assert.That(p.Done(nodes) + p.Left(nodes, 0, 8000, false), Is.EqualTo(6 + 150), "done and left add up to the walk's size");
+            nodes += 30;                                // the subtree is read whole
+            p.SubtreeStarted(a, nodes);
+            Assert.That(p.Left(nodes, 0, 8000, false), Is.EqualTo(100));
+            nodes += 100;
+            p.Finish(nodes);
+            Assert.That(p.Left(nodes, 0, 8000, true), Is.EqualTo(0), "over");
+            Assert.That(p.Done(nodes), Is.EqualTo(156));
+        }
+
+        [Test]
+        public void InactiveObjectsAreDoneWhereTheWalkSkipsThem_NotWorkStillToDo()
+        {
+            // An object pool: a root object with 5000 inactive children and 100 active ones. The walk reads the 100 and skips the pool,
+            // one read each: none of the pool is left to do once it is skipped, so the share is not raised for it.
+            var p = new ManagedViewWalkProgress();
+            var nodes = 3;
+            var pool = p.RootDeferred(5101);
+            p.SubtreeStarted(pool, nodes);
+            for (var i = 0; i < 2500; i++) p.PassedOver(1);
+            nodes += 50;
+            Assert.That(p.Left(nodes, 0, 8000, false), Is.EqualTo(5100 - 2500 - 50));
+            for (var i = 0; i < 2500; i++) p.PassedOver(1);
+            Assert.That(p.Left(nodes, 0, 8000, false), Is.EqualTo(50), "only the active objects not read yet");
+            var before = p.Done(nodes);
+            nodes += 50;
+            Assert.That(p.Done(nodes) - before, Is.EqualTo(50));
+            p.Finish(nodes);
+            Assert.That(p.Done(nodes), Is.EqualTo(3 + 5100), "every transform once");
+            // An inactive object with children, or a branch below the depth limit, is its whole hierarchy.
+            var q = new ManagedViewWalkProgress();
+            q.SubtreeStarted(q.RootDeferred(1001), 3);
+            q.PassedOver(400);
+            Assert.That(q.Left(3, 0, 8000, false), Is.EqualTo(600));
+            q.PassedOver(0);
+            q.PassedOver(-5);
+            Assert.That(q.Left(3, 0, 8000, false), Is.EqualTo(600), "nonsense is ignored");
+        }
+
+        [Test]
+        public void WhatASubtreeDidNotGiveIsCreditedWhenItEnds()
+        {
+            // Objects read already (moved between slices), destroyed, or whose read threw: the subtree gave fewer nodes than its units.
+            var p = new ManagedViewWalkProgress();
+            var a = p.RootDeferred(11);
+            var b = p.RootDeferred(21);
+            p.SubtreeStarted(a, 5);
+            Assert.That(p.Done(11), Is.EqualTo(11), "6 of its 10 units read so far");
+            p.SubtreeStarted(b, 11);
+            Assert.That(p.Done(11), Is.EqualTo(15), "the 4 it never gave are credited when the next subtree starts");
+            Assert.That(p.Left(11, 0, 8000, false), Is.EqualTo(20));
+            // A subtree that grew while it waited gives more nodes than it was counted for: nothing goes negative.
+            p.Finish(11 + 30);
+            Assert.That(p.Done(41), Is.EqualTo(45));
+            Assert.That(p.Left(41, 0, 8000, true), Is.EqualTo(0));
+        }
+
+        [Test]
+        public void NoMoreUnitsLeftThanTheNodeCeilingAllows_AndAnUnknownSizeMakesItUnknown()
+        {
+            var p = new ManagedViewWalkProgress();
+            p.SubtreeStarted(p.RootDeferred(50001), 3);
+            Assert.That(p.Left(3, 0, 8000, false), Is.EqualTo(7997), "the walk stops at the ceiling");
+            Assert.That(p.Left(8000, 0, 8000, false), Is.EqualTo(0));
+            Assert.That(p.Left(9000, 0, 8000, false), Is.EqualTo(0));
+
+            var u = new ManagedViewWalkProgress();
+            u.RootDeferred(11);
+            Assert.That(u.RootDeferred(int.MaxValue), Is.EqualTo(0), "hierarchyCount could not be read");
+            Assert.That(u.Unknown, Is.True);
+            Assert.That(u.Left(3, 0, 8000, false), Is.LessThan(0));
+            Assert.That(Measured(0.050).Share(u.Left(3, 0, 8000, false), 200, Frame60), Is.EqualTo(ManagedViewSliceShare.Base), "the old fixed 5%");
+            Assert.That(u.Left(3, 0, 8000, true), Is.EqualTo(0));
+        }
+
+        [Test]
+        public void SeveralScenesAndRootObjectsWithoutChildren()
+        {
+            // Root objects without children are nodes and nothing waits for them; each scene's roots are listed before any subtree is read.
+            var p = new ManagedViewWalkProgress();
+            var nodes = 1 + 1 + 4;                       // root, scene 1, its 4 root objects (none with children)
+            Assert.That(p.Left(nodes, 0, 8000, false), Is.EqualTo(0));
+            nodes += 1 + 2;                              // scene 2 and 2 of its 5 root objects
+            var big = p.RootDeferred(301);
+            Assert.That(p.Left(nodes, 3, 8000, false), Is.EqualTo(303));
+            nodes += 3;
+            var small = p.RootDeferred(2);
+            Assert.That(p.Left(nodes, 0, 8000, false), Is.EqualTo(301));
+            p.SubtreeStarted(small, nodes);
+            nodes += 1;
+            p.SubtreeStarted(big, nodes);
+            nodes += 300;
+            p.Finish(nodes);
+            Assert.That(p.Done(nodes), Is.EqualTo(nodes));
+        }
+
         [Test]
         public void AtTheBaseShareTheSliceIsExactlyTheBaseSlice()
         {

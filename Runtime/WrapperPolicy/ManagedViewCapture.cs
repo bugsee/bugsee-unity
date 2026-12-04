@@ -37,10 +37,11 @@ namespace Bugsee.WrapperPolicy
         public double MaxShare = ManagedViewSliceShare.Base;
         public int RaisedSlices;
         /// <summary>
-        /// The walk's own estimate of its size in units after its last slice (units done plus units left: nodes and the transforms that gave
-        /// none), and the measured main-thread cost of a unit in ms (NaN when none was measured); -1 when the walk does not report its progress or could not tell.
+        /// The walk's own estimate of its size in units (units done plus units left: nodes and the transforms that gave none), as of the last
+        /// slice that did not end the walk; -1 when the walk does not report its progress or could not tell.
         /// </summary>
         public long EstimatedUnits = -1;
+        /// <summary>The measured main-thread cost of a unit in ms that the share was worked out from; NaN when none was measured.</summary>
         public double MsPerUnit = double.NaN;
         /// <summary>Building the tree and the JSON on the worker.</summary>
         public double WorkerMs;
@@ -299,8 +300,13 @@ namespace Bugsee.WrapperPolicy
             if (progress != null)
             {
                 job.Share.Note(took, progress.UnitsDone - unitsBefore);
-                var left = progress.UnitsLeft;
-                job.EstimatedUnits = left < 0 ? -1 : progress.UnitsDone + left;
+                job.MsPerUnit = job.Share.MsPerUnit;
+                // (a walk that ended has nothing left: done plus left would be what it read, not its size)
+                if (!done)
+                {
+                    var left = progress.UnitsLeft;
+                    job.EstimatedUnits = left < 0 ? -1 : progress.UnitsDone + left;
+                }
             }
 
             if (!done)
@@ -564,6 +570,7 @@ namespace Bugsee.WrapperPolicy
             public double MaxShare = ManagedViewSliceShare.Base;
             public int RaisedSlices;
             public long EstimatedUnits = -1;
+            public double MsPerUnit = double.NaN; // written by the main thread after each slice (the estimator itself is the main thread's)
             public double LastPumpAt;
             public bool Handed;
             public int Slices;
@@ -668,7 +675,7 @@ namespace Bugsee.WrapperPolicy
                     WorkerStartMs = WorkerStartMs, TreeWrittenMs = TreeWrittenMs, SnapshotCapacity = SnapshotCapacity, SnapshotBytes = SnapshotBytes,
                     BufferEstimate = BufferEstimate, BufferCapacity = BufferCapacity, BufferReused = BufferReused, ReplyCallMs = replyCallMs,
                     HandOffMs = HandOffMs,
-                    MaxShare = MaxShare, RaisedSlices = RaisedSlices, EstimatedUnits = EstimatedUnits, MsPerUnit = Share.MsPerUnit,
+                    MaxShare = MaxShare, RaisedSlices = RaisedSlices, EstimatedUnits = EstimatedUnits, MsPerUnit = MsPerUnit,
                     Requests = waiters.Length, Replied = json != null, Outcome = json != null ? "reply" : failure ?? "error",
                     // The scene numbers belong to the reply that won: a null answer (the deadline beat the worker) reports none, and neither
                     // does the tree the timer answered with while the worker was still on the scene.
