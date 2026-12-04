@@ -215,6 +215,10 @@ namespace Bugsee.Sample
                     Bugsee.Relaunch(iosOptions);
                 else
                     Bugsee.Launch(appToken, iosOptions);
+                // BUGSEE_REPORT_AFTER_S = "8,16": uploads a manual report after each delay, as on Android.
+                var iosReportAfter = Environment.GetEnvironmentVariable("BUGSEE_REPORT_AFTER_S");
+                if (!string.IsNullOrEmpty(iosReportAfter))
+                    StartCoroutine(ReportAfter(iosReportAfter));
 #else
                 // Editor / unsupported: still call Launch (no-op bridge).
                 Bugsee.Launch(appToken);
