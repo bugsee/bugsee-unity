@@ -32,7 +32,11 @@ namespace Bugsee.WrapperPolicy
     /// first carries the start of the walk: the cameras, the scene list, cold caches); no share above the base is given before
     /// <see cref="MinSamples"/> slices were measured, so one noisy slice never raises it. The time of a slice includes what every slice does
     /// once (the secure rectangles, the cameras' matrices), so with short slices the cost of a unit is a little high and the share leans
-    /// up, within the cap. Pure: one per capture, nothing allocated per slice.
+    /// up, within the cap. One cost covers two kinds of unit: a node read and a transform the walk passed over with an inactive (or too deep)
+    /// object, which costs next to nothing; a slice that skipped a big pool makes the units after it look cheaper than they are, and the
+    /// root objects' listing, read first, makes them look dearer. Neither can take a slice past the cap; the first can leave a walk at a
+    /// share that cuts it. The engine counts a slice's time only up to half a slice past its limit (a hitch is not the walk's cost).
+    /// Pure: one per capture, nothing allocated per slice.
     /// </summary>
     public sealed class ManagedViewSliceShare
     {

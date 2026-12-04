@@ -178,7 +178,7 @@ namespace Bugsee.WrapperPolicy.Tests
             p.SubtreeStarted(a, nodes);
             Assert.That(p.Left(nodes, 0, 8000, false), Is.EqualTo(100));
             nodes += 100;
-            p.Finish(nodes);
+            p.Finish(nodes, true);
             Assert.That(p.Left(nodes, 0, 8000, true), Is.EqualTo(0), "over");
             Assert.That(p.Done(nodes), Is.EqualTo(156));
         }
@@ -200,7 +200,7 @@ namespace Bugsee.WrapperPolicy.Tests
             var before = p.Done(nodes);
             nodes += 50;
             Assert.That(p.Done(nodes) - before, Is.EqualTo(50));
-            p.Finish(nodes);
+            p.Finish(nodes, true);
             Assert.That(p.Done(nodes), Is.EqualTo(3 + 5100), "every transform once");
             // An inactive object with children, or a branch below the depth limit, is its whole hierarchy.
             var q = new ManagedViewWalkProgress();
@@ -225,9 +225,23 @@ namespace Bugsee.WrapperPolicy.Tests
             Assert.That(p.Done(11), Is.EqualTo(15), "the 4 it never gave are credited when the next subtree starts");
             Assert.That(p.Left(11, 0, 8000, false), Is.EqualTo(20));
             // A subtree that grew while it waited gives more nodes than it was counted for: nothing goes negative.
-            p.Finish(11 + 30);
+            p.Finish(11 + 30, true);
             Assert.That(p.Done(41), Is.EqualTo(45));
             Assert.That(p.Left(41, 0, 8000, true), Is.EqualTo(0));
+        }
+
+        [Test]
+        public void AWalkThatWasCutIsNotCreditedWithWhatItDidNotRead()
+        {
+            var p = new ManagedViewWalkProgress();
+            p.SubtreeStarted(p.RootDeferred(1001), 3);
+            p.PassedOver(100);
+            p.Finish(3 + 200, false); // the deadline cut it 200 nodes in
+            Assert.That(p.Done(203), Is.EqualTo(203 + 100), "the nodes read and what was passed over; not the 700 it never went through");
+            var whole = new ManagedViewWalkProgress();
+            whole.SubtreeStarted(whole.RootDeferred(1001), 3);
+            whole.Finish(3 + 900, true); // read to its end: 100 it never gave (read already, destroyed) are credited
+            Assert.That(whole.Done(903), Is.EqualTo(1003));
         }
 
         [Test]
@@ -265,7 +279,7 @@ namespace Bugsee.WrapperPolicy.Tests
             nodes += 1;
             p.SubtreeStarted(big, nodes);
             nodes += 300;
-            p.Finish(nodes);
+            p.Finish(nodes, true);
             Assert.That(p.Done(nodes), Is.EqualTo(nodes));
         }
 

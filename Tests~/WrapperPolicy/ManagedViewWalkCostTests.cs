@@ -554,7 +554,7 @@ namespace Bugsee.WrapperPolicy.Tests
             Assert.That(push.Substring(cutAt, next - cutAt), Does.Not.Contain("_progress"), "after a cut nothing is counted");
             var started = push.IndexOf("_progress.SubtreeStarted(_deferred[k].Units, _snapshot.Count);", StringComparison.Ordinal);
             Assert.That(started, Is.GreaterThan(next).And.LessThan(push.IndexOf("Push(_deferred[k]);", StringComparison.Ordinal)));
-            Assert.That(Method(code, "void Finish()"), Does.Contain("_progress.Finish(_snapshot.Count);"));
+            Assert.That(Method(code, "void Finish()"), Does.Contain("_progress.Finish(_snapshot.Count, _treeDone && !_cut);"), "a cut walk is not credited with what it did not read");
             var left = Method(code, "public long UnitsLeft");
             Assert.That(left, Does.Contain("_progress.Left(_snapshot.Count, listing, _budget.MaxNodes, _finished || _treeDone || _cut)"));
             Assert.That(code, Does.Contain("public long UnitsDone => _progress.Done(_snapshot.Count);"));
@@ -574,7 +574,7 @@ namespace Bugsee.WrapperPolicy.Tests
             Assert.That(Count(pump, "_sliceMs()"), Is.EqualTo(1));
             Assert.That(pump, Does.Contain("if (progress != null && !inlineSmall)"), "a source without progress, and the inline slice inside an iOS request, get the base share");
             Assert.That(pump, Does.Contain("job.SliceLimit = started + ManagedViewSliceShare.SliceMs(baseSlice, share);"));
-            Assert.That(pump, Does.Contain("job.Share.Note(took, progress.UnitsDone - unitsBefore);"));
+            Assert.That(pump, Does.Contain("job.Share.Note(Math.Min(took, granted * 1.5), progress.UnitsDone - unitsBefore);"), "a hitch counts only up to half a slice past the limit");
             var unity = Walker();
             Assert.That(Method(unity, "static double SliceMs()"), Does.Contain("* ManagedViewRequests.FrameShare"), "the Unity side gives the base slice, 5% of the measured frame");
         }

@@ -57,10 +57,20 @@ namespace Bugsee.WrapperPolicy
             if (hierarchyCount > 0) _subtreePassed += hierarchyCount;
         }
 
-        /// <summary>The walk is over: the subtree being read is settled.</summary>
-        public void Finish(int nodeCount)
+        /// <summary>
+        /// The walk is over. Read to its end (<paramref name="readToEnd"/>), what the subtree being read did not give is credited as at the end
+        /// of any subtree; cut (time, the node ceiling, a pause), only what was passed over is: the rest was not gone through, and counting it
+        /// as done would make the last slice's cost per unit look near zero.
+        /// </summary>
+        public void Finish(int nodeCount, bool readToEnd)
         {
-            SettleSubtree(nodeCount);
+            if (readToEnd) SettleSubtree(nodeCount);
+            else
+            {
+                _passed += _subtreePassed;
+                _subtreePassed = 0;
+            }
+
             _subtreeUnits = 0;
             _subtreeStart = nodeCount;
         }

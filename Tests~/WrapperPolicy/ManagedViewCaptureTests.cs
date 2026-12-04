@@ -629,6 +629,10 @@ namespace Bugsee.WrapperPolicy.Tests
             public bool Progress;
             /// <summary>With <see cref="Progress"/>: the walk cannot tell what is left (a root object's size could not be read).</summary>
             public bool SizeUnknown;
+            /// <summary>The slice (1: the first) in which the walk is held up for <see cref="HitchMs"/> (a collection, the OS taking the thread).</summary>
+            public int HitchSlice = -1;
+            public double HitchMs;
+            int _slicesSeen;
 
             sealed class ProgressSource : Source, IManagedViewProgress
             {
@@ -674,6 +678,7 @@ namespace Bugsee.WrapperPolicy.Tests
 
                 public bool Step(Func<bool> sliceExpired)
                 {
+                    if (++_rig._slicesSeen == _rig.HitchSlice) _rig.Now += _rig.HitchMs;
                     while (_left > 0)
                     {
                         if (_rig.Budget.IsExhausted || !_rig.Budget.TryTakeAfterCheck(2))
@@ -1059,6 +1064,21 @@ namespace Bugsee.WrapperPolicy.Tests
             Assert.That(at30.TreeCut, Is.False);
             Assert.That(at30.Stats[0].MaxShare, Is.GreaterThan(ManagedViewSliceShare.Base).And.LessThanOrEqualTo(ManagedViewSliceShare.Cap));
             Assert.That(at30.Stats[0].MaxShare, Is.EqualTo(at60.Stats[0].MaxShare).Within(0.02));
+        }
+
+        [Test]
+        public void OneHitchInAMeasuredSliceDoesNotSendTheWalkToTheCap()
+        {
+            // The walk fits at 5% (900 nodes, 9 ms of walk); the second slice, the first one measured, is held up for 10 ms. Counted in full
+            // it would make a node cost about 0.1 ms and ask for the cap for the rest of the walk.
+            var rig = new BudgetRig { MsPerNode = 0.010, SceneNodes = 900, Progress = true, HitchSlice = 2, HitchMs = 10 };
+            rig.Ask();
+            RunFrames(rig, 1000.0 / 60);
+            rig.RunWorker();
+            var st = rig.Stats[0];
+            Assert.That(st.MaxShare, Is.LessThan(ManagedViewSliceShare.Cap), "the hitch is counted only up to half a slice past the limit");
+            Assert.That(rig.TreeCut, Is.False);
+            Assert.That(st.MsPerUnit, Is.LessThan(0.025));
         }
 
         [Test]

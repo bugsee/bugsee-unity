@@ -270,7 +270,8 @@ namespace Bugsee.WrapperPolicy
             job.LastPumpAt = started;
             var walkEnd = ManagedViewRequests.SnapshotDeadline(job.Level);
             // The share of the frame this slice takes: 5% unless the rest of the walk needs more to end by its deadline, 10% at most
-            // (ManagedViewSliceShare). The base slice is 5% of the measured frame, so the frame is the base slice over 5%.
+            // (ManagedViewSliceShare). The base slice is 5% of the measured frame, so the frame is the base slice over 5% (exactly, except where
+            // the Unity side clamps it: frames under 2 ms or over 100 ms, or a measurement's override).
             var baseSlice = _sliceMs();
             var progress = job.Progress;
             var share = ManagedViewSliceShare.Base;
@@ -299,7 +300,10 @@ namespace Bugsee.WrapperPolicy
             if (took > job.MaxSliceMs) job.MaxSliceMs = took;
             if (progress != null)
             {
-                job.Share.Note(took, progress.UnitsDone - unitsBefore);
+                // Time well past the slice's limit is not the walk's (a collection, the OS taking the thread): counted up to half a slice over,
+                // so one hitch in a measured slice does not ask for the cap for the rest of the walk.
+                var granted = job.SliceLimit - started;
+                job.Share.Note(Math.Min(took, granted * 1.5), progress.UnitsDone - unitsBefore);
                 job.MsPerUnit = job.Share.MsPerUnit;
                 // (a walk that ended has nothing left: done plus left would be what it read, not its size)
                 if (!done)

@@ -372,8 +372,9 @@ namespace Bugsee.Internal
 
         public long UnitsDone => _progress.Done(_snapshot.Count);
 
-        // What is left: the waiting subtrees, the rest of the one being read, and (while the scenes' root objects are listed) one unit for each
-        // root object not listed yet (a lower bound: their subtrees are not known until they are listed). No more nodes than the ceiling allows.
+        // What is left: the waiting subtrees, the rest of the one being read, and (while a scene's root objects are listed) one unit for each of
+        // its root objects not listed yet (a lower bound: their subtrees are not known until they are listed, and the scenes after it count
+        // nothing until their turn). No more nodes than the ceiling allows.
         public long UnitsLeft
         {
             get
@@ -468,7 +469,7 @@ namespace Bugsee.Internal
             if (_finished) return;
             _finished = true;
             _lastNodeCount = _snapshot.Count;
-            _progress.Finish(_snapshot.Count);
+            _progress.Finish(_snapshot.Count, _treeDone && !_cut);
             SceneManager.sceneLoaded -= OnSceneLoaded;
             SceneManager.sceneUnloaded -= OnSceneUnloaded;
             Array.Clear(_stack, 0, _stack.Length);
