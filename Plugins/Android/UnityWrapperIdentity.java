@@ -7,7 +7,7 @@ package com.bugsee.unity;
  */
 final class UnityWrapperIdentity {
     static final String VERSION = "7.0.0-beta.3";
-    static final String BUILD = "dev";
+    static final String BUILD = "4c1305dea401";
 
     private UnityWrapperIdentity() {}
 }
