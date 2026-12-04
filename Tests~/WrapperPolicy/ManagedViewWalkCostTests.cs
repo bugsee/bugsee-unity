@@ -519,5 +519,57 @@ namespace Bugsee.WrapperPolicy.Tests
             Assert.That(Method(source, "void Finish()"), Does.Contain("Array.Clear(_deferred, 0, _deferred.Length);"), "the root objects' frames are not held after the walk");
             Assert.That(Method(source, "void Finish()"), Does.Contain("Array.Clear(_stack, 0, _stack.Length);"));
         }
+
+        // The share of the frame a slice takes (ManagedViewSliceShare) comes from what the walk reports of its progress (ManagedViewWalkProgress,
+        // unit-tested in ManagedViewSliceShareTests). The walker feeds it once per root object, never per node: the size of a root subtree is
+        // the hierarchyCount the walk already reads for its order. hierarchyCount is read nowhere else: on a transform that is not a root it
+        // gives the count of the whole root hierarchy (Unity 2021.3.45f1: every transform of a 106-transform hierarchy answers 106), so it
+        // cannot size a skipped object's subtree.
+        [Test]
+        public void TheWalkReportsItsProgressPerRootSubtree_NeverPerNode()
+        {
+            var source = Walker();
+            Assert.That(source, Does.Contain("sealed class ManagedViewWalker : IManagedViewSource, IManagedViewProgress"));
+            var code = System.Text.RegularExpressions.Regex.Replace(source, @"//[^\n]*", string.Empty);
+            var visit = Method(code, "bool Visit(GameObject go, Transform transform, int depth, CanvasContext canvas, int parent)");
+            var stepFrame = Method(code, "bool StepFrame()");
+            Assert.That(stepFrame, Does.Not.Contain("_progress"), "nothing of the progress per step");
+            Assert.That(visit, Does.Not.Contain("_progress"), "nothing of the progress per node");
+            Assert.That(visit, Does.Contain("if (!go.activeInHierarchy) return false;"), "an inactive object costs one read, and is credited when its root subtree is left");
+            Assert.That(Count(code, ".hierarchyCount"), Is.EqualTo(1), "only a root object's size: on a child it is the whole root hierarchy's");
+            var deferRoot = Method(code, "void DeferRoot()");
+            Assert.That(Count(deferRoot, ".hierarchyCount"), Is.EqualTo(1));
+            Assert.That(deferRoot, Does.Contain("frame.Units = _progress.RootDeferred(size);"), "the same read gives the order and the units (int.MaxValue: unknown)");
+            var push = Method(code, "bool PushDeferredRoots()");
+            var cutAt = push.IndexOf("if (_cut)", StringComparison.Ordinal);
+            var next = push.IndexOf("var k = _rootOrder.At(_deferredNext++);", StringComparison.Ordinal);
+            Assert.That(push.Substring(cutAt, next - cutAt), Does.Not.Contain("_progress"), "after a cut nothing is counted");
+            var started = push.IndexOf("_progress.SubtreeStarted(_deferred[k].Units, _snapshot.Count);", StringComparison.Ordinal);
+            Assert.That(started, Is.GreaterThan(next).And.LessThan(push.IndexOf("Push(_deferred[k]);", StringComparison.Ordinal)));
+            Assert.That(Method(code, "void Finish()"), Does.Contain("_progress.Finish(_snapshot.Count, _treeDone && !_cut);"), "a cut walk is not credited with what it did not read");
+            var left = Method(code, "public long UnitsLeft");
+            Assert.That(left, Does.Contain("_progress.Left(_snapshot.Count, listing, _budget.MaxNodes, _finished || _treeDone || _cut, _sp == 0)"));
+            Assert.That(code, Does.Contain("public long UnitsDone => _progress.Done(_snapshot.Count);"));
+        }
+
+        // The engine: the share is worked out once per slice, never for the pause's unsliced read, and the base slice is exactly the old one.
+        [Test]
+        public void TheEngineRaisesTheShareOnlyForFrameSlices()
+        {
+            var dir = TestContext.CurrentContext.TestDirectory;
+            while (dir != null && !File.Exists(Path.Combine(dir, "package.json"))) dir = Path.GetDirectoryName(dir);
+            var engine = File.ReadAllText(Path.Combine(dir, "Runtime", "WrapperPolicy", "ManagedViewCapture.cs"));
+            var flush = Method(engine, "public void Flush()");
+            Assert.That(flush, Does.Not.Contain("Share"), "a pause is not a slice of a frame: it keeps FlushTreeMs");
+            Assert.That(flush, Does.Contain("job.Source.Step(NeverExpired)"));
+            var unity = Walker();
+            var pump = Method(engine, "void Pump(bool inlineSmall)");
+            Assert.That(Count(pump, "_sliceMs()"), Is.EqualTo(1));
+            Assert.That(pump, Does.Contain("if (progress != null && !inlineSmall && baseSlice > ManagedViewSliceShare.MinBaseSliceMs)"), "a source without progress, the inline slice inside an iOS request and a frame too short to measure get the base share");
+            Assert.That(unity, Does.Contain("const double MinSliceMs = ManagedViewSliceShare.MinBaseSliceMs;"));
+            Assert.That(pump, Does.Contain("job.SliceLimit = started + ManagedViewSliceShare.SliceMs(baseSlice, share);"));
+            Assert.That(pump, Does.Contain("job.Share.Note(Math.Min(took, granted * 1.5), progress.UnitsDone - unitsBefore);"), "a hitch counts only up to half a slice past the limit");
+            Assert.That(Method(unity, "static double SliceMs()"), Does.Contain("* ManagedViewRequests.FrameShare"), "the Unity side gives the base slice, 5% of the measured frame");
+        }
     }
 }

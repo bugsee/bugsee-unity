@@ -195,12 +195,14 @@ namespace Bugsee.Sample
                     {
                         ManagedViewDiagnostics.MaxNodesOverride = ceiling;
                         var pooled = new List<float>();
+                        var pooledWalk = new List<float>();
                         var mains = new List<double>();
                         var totals = new List<double>();
                         for (var run = 1; run <= Runs; run++)
                         {
                             var before = ManagedViewDiagnostics.Count;
                             var frames = new List<float>(512);
+                            var walkFrames = new List<float>(64); // the frames from the call until the reply: the walk's slices are in these
                             // The managed heap the capture allocates on both threads (the snapshot, the tree, the JSON and its copies): what the heap in
                             // use grows by from the call to the frame that sees the reply, with the collector off in between so nothing is freed under the count.
                             // Odd runs start with nothing kept from the capture before (what a report's one capture allocates); even runs use the
@@ -222,6 +224,7 @@ namespace Bugsee.Sample
                             {
                                 yield return null;
                                 frames.Add(Time.unscaledDeltaTime * 1000f);
+                                if (repliedAt < 0) walkFrames.Add(Time.unscaledDeltaTime * 1000f);
                                 if (repliedAt < 0 && ManagedViewDiagnostics.Count > before)
                                 {
                                     heapKb = (HeapNow() - heapBefore) / 1024.0;
@@ -256,16 +259,20 @@ namespace Bugsee.Sample
                                     + " sceneUnits=" + st.SceneUnits + " sceneRenderers=" + st.SceneRenderers + " sceneMainMs=" + F(st.SceneMainMs) + " sceneWorkerMs=" + F(st.SceneWorkerMs) + " sceneTruncated=" + st.SceneTruncated
                                     + " usPerNode=" + (st.Nodes > 0 ? (st.MainMs * 1000.0 / st.Nodes).ToString("F2", CultureInfo.InvariantCulture) : "n/a")
                                     + " replyNodes=" + replyNodes + " replySceneObjects=" + replySceneObjects + " boxesWithoutNode=" + withoutNode
-                                    + " frames " + Percentiles(frames));
+                                    + " maxShare=" + Optional(st, "MaxShare") + " raisedSlices=" + Optional(st, "RaisedSlices") + " estimatedUnits=" + Optional(st, "EstimatedUnits")
+                                    + " msPerUnit=" + Optional(st, "MsPerUnit")
+                                    + " walkFrameMax=" + F(Max(walkFrames)) + " walkFrameList=" + string.Join(",", walkFrames.ConvertAll(x => x.ToString("F1", CultureInfo.InvariantCulture)))
+                                    + " frames " + Percentiles(frames) + " walkFrames " + Percentiles(walkFrames));
                                 mains.Add(st.MainMs);
                                 totals.Add(st.TotalMs);
                             }
 
                             pooled.AddRange(frames);
+                            pooledWalk.AddRange(walkFrames);
                             yield return new WaitForSecondsRealtime(1.5f);
                         }
 
-                        Debug.Log("[VHSCALE] summary n=" + n + " ceiling=" + ceiling + " idle " + Percentiles(idle) + " | capture-window " + Percentiles(pooled)
+                        Debug.Log("[VHSCALE] summary n=" + n + " ceiling=" + ceiling + " idle " + Percentiles(idle) + " | capture-window " + Percentiles(pooled) + " | walk-window " + Percentiles(pooledWalk)
                             + " | mainMs median=" + F(Median(mains)) + " max=" + F(Max(mains)) + " | totalMs median=" + F(Median(totals)) + " max=" + F(Max(totals))
                             + " | monoHeapKB=" + (UnityEngine.Profiling.Profiler.GetMonoHeapSizeLong() / 1024) + " monoUsedKB=" + (UnityEngine.Profiling.Profiler.GetMonoUsedSizeLong() / 1024));
                     }
@@ -832,6 +839,22 @@ namespace Bugsee.Sample
             var a = v.ToArray();
             Array.Sort(a);
             return a[a.Length / 2];
+        }
+
+        // A field of the capture's statistics that an older package may not have (the harness also measures origin/main): "n/a" there.
+        static string Optional(ManagedViewCaptureStats st, string field)
+        {
+            var f = typeof(ManagedViewCaptureStats).GetField(field);
+            if (f == null) return "n/a";
+            var v = f.GetValue(st);
+            return v is double d ? d.ToString("F4", CultureInfo.InvariantCulture) : Convert.ToString(v, CultureInfo.InvariantCulture);
+        }
+
+        static double Max(List<float> v)
+        {
+            var m = 0.0;
+            foreach (var x in v) if (x > m) m = x;
+            return m;
         }
 
         static double Max(List<double> v)

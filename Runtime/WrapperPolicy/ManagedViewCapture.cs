@@ -30,6 +30,19 @@ namespace Bugsee.WrapperPolicy
         public int Slices;
         public double MainMs;
         public double MaxSliceMs;
+        /// <summary>
+        /// The largest share of a frame a slice was given (<see cref="ManagedViewSliceShare"/>: 0.05 unless the walk needed more, 0.10 at
+        /// most), and how many slices got more than 0.05. A pause's unsliced read is not a slice of a frame and is not counted here.
+        /// </summary>
+        public double MaxShare = ManagedViewSliceShare.Base;
+        public int RaisedSlices;
+        /// <summary>
+        /// The walk's own estimate of its size in units (units done plus units left: nodes and the transforms that gave none), as of the last
+        /// slice that did not end the walk; -1 when the walk does not report its progress or could not tell.
+        /// </summary>
+        public long EstimatedUnits = -1;
+        /// <summary>The measured main-thread cost of a unit in ms that the share was worked out from; NaN when none was measured.</summary>
+        public double MsPerUnit = double.NaN;
         /// <summary>Building the tree and the JSON on the worker.</summary>
         public double WorkerMs;
         /// <summary>From the request to the reply.</summary>
@@ -77,7 +90,7 @@ namespace Bugsee.WrapperPolicy
 
     /// <summary>
     /// One <c>vh</c> capture at a time, in three stages: the main thread reads the scene into a <see cref="ManagedViewSnapshot"/> in
-    /// short per-frame slices (<see cref="Pump"/>), a worker thread turns it into JSON and applies the secure rectangles, and the
+    /// short per-frame slices (<see cref="Pump"/>; 5% of the frame, up to 10% when the rest of the walk needs it: <see cref="ManagedViewSliceShare"/>), a worker thread turns it into JSON and applies the secure rectangles, and the
     /// reply is given from that worker. The main thread never waits for the worker or for anything else. Every stage is bounded by a
     /// deadline counted from the request, and a timer on its own thread answers null when the capture has not replied by
     /// <see cref="ManagedViewRequests.ReplyDeadlineMs"/> (so it fires also when the main thread is stalled or paused), so a request
@@ -134,7 +147,11 @@ namespace Bugsee.WrapperPolicy
         /// <param name="schedule">Runs the action on some thread after the given delay in ms; disposing the result cancels it.</param>
         /// <param name="begin">Main thread: starts the walk of the scene within the budget.</param>
         /// <param name="seal">Main thread: adds what only the main thread can read (the secure rectangles) once the walk is complete.</param>
-        /// <param name="sliceMs">The main-thread time one frame may give the walk.</param>
+        /// <param name="sliceMs">
+        /// The main-thread time one frame gives the walk at the base share (<see cref="ManagedViewSliceShare.Base"/>, 5% of the measured
+        /// frame). A walk that reports its progress (<see cref="IManagedViewProgress"/>) gets up to twice that when the rest of it needs it
+        /// (<see cref="ManagedViewSliceShare.Cap"/>, 10%); any other gets exactly this.
+        /// </param>
         /// <param name="report">Called once per capture, on the thread that settled it.</param>
         /// <param name="buffers">
         /// Where the worker takes the reply's buffer and scratch from and gives them back, with the snapshot once its reply is written
@@ -251,7 +268,19 @@ namespace Bugsee.WrapperPolicy
             var started = _nowMs();
             var sincePump = started - job.LastPumpAt;
             job.LastPumpAt = started;
-            job.SliceLimit = started + _sliceMs();
+            var walkEnd = ManagedViewRequests.SnapshotDeadline(job.Level);
+            // The share of the frame this slice takes: 5% unless the rest of the walk needs more to end by its deadline, 10% at most
+            // (ManagedViewSliceShare). The base slice is 5% of the measured frame, so the frame is the base slice over 5% (exactly, except where
+            // the Unity side clamps it: frames under 2 ms or over 100 ms, or a measurement's override).
+            var baseSlice = _sliceMs();
+            var progress = job.Progress;
+            var share = ManagedViewSliceShare.Base;
+            if (progress != null && !inlineSmall && baseSlice > ManagedViewSliceShare.MinBaseSliceMs)
+                share = job.Share.Share(progress.UnitsLeft, job.AskedAt + walkEnd - started, baseSlice / ManagedViewSliceShare.Base);
+            job.SliceLimit = started + ManagedViewSliceShare.SliceMs(baseSlice, share);
+            if (share > job.MaxShare) job.MaxShare = share;
+            if (share > ManagedViewSliceShare.Base) job.RaisedSlices++;
+            var unitsBefore = progress != null ? progress.UnitsDone : 0;
             bool done;
             try
             {
@@ -269,13 +298,27 @@ namespace Bugsee.WrapperPolicy
             job.MainMs += took;
             job.Slices++;
             if (took > job.MaxSliceMs) job.MaxSliceMs = took;
+            if (progress != null)
+            {
+                // Time well past the slice's limit is not the walk's (a collection, the OS taking the thread): counted up to half a slice over,
+                // so one hitch in a measured slice does not ask for the cap for the rest of the walk.
+                var granted = job.SliceLimit - started;
+                job.Share.Note(Math.Min(took, granted * 1.5), progress.UnitsDone - unitsBefore);
+                job.MsPerUnit = job.Share.MsPerUnit;
+                // (a walk that ended has nothing left: done plus left would be what it read, not its size)
+                if (!done)
+                {
+                    var left = progress.UnitsLeft;
+                    job.EstimatedUnits = left < 0 ? -1 : progress.UnitsDone + left;
+                }
+            }
+
             if (!done)
             {
                 // Slow frames: when the next pump would come after the walk's deadline, this is the last slice. The walk stops here and
                 // the worker gets the time that is left, instead of the hand-off happening past the write deadline (the reply would be cut
                 // to nothing, or answered null by the timer).
                 // sincePump is a frame only once a slice has run: before that it is the time the request waited for the main thread.
-                var walkEnd = ManagedViewRequests.SnapshotDeadline(job.Level);
                 if (inlineSmall || job.Slices < 2 || started + sincePump - job.AskedAt <= walkEnd) return;
                 var snapshot = job.Source.Snapshot;
                 if (snapshot.Count > 0 && !snapshot.TreeComplete) snapshot.SetTruncated(0);
@@ -525,6 +568,13 @@ namespace Bugsee.WrapperPolicy
             /// <summary>Main thread: sets the time (the engine's clock) after which the walk's budget takes no more nodes.</summary>
             public Action<double> LimitWalk;
             public double SliceLimit;
+            /// <summary>The walk's progress (null: a source that does not report it is sliced at the base share), and the share of the frame its slices get.</summary>
+            public readonly IManagedViewProgress Progress;
+            public readonly ManagedViewSliceShare Share = new ManagedViewSliceShare();
+            public double MaxShare = ManagedViewSliceShare.Base;
+            public int RaisedSlices;
+            public long EstimatedUnits = -1;
+            public double MsPerUnit = double.NaN; // written by the main thread after each slice (the estimator itself is the main thread's)
             public double LastPumpAt;
             public bool Handed;
             public int Slices;
@@ -565,6 +615,7 @@ namespace Bugsee.WrapperPolicy
                 AskedAt = askedAt;
                 LastPumpAt = askedAt;
                 Source = source;
+                Progress = source as IManagedViewProgress;
                 SliceExpired = () => engine._nowMs() >= SliceLimit;
                 WriteExpired = () => engine._nowMs() - askedAt > ManagedViewRequests.WriteDeadlineMs;
                 SceneBuildExpired = () => engine._nowMs() - askedAt > ManagedViewRequests.SceneBuildDeadlineMs;
@@ -628,6 +679,7 @@ namespace Bugsee.WrapperPolicy
                     WorkerStartMs = WorkerStartMs, TreeWrittenMs = TreeWrittenMs, SnapshotCapacity = SnapshotCapacity, SnapshotBytes = SnapshotBytes,
                     BufferEstimate = BufferEstimate, BufferCapacity = BufferCapacity, BufferReused = BufferReused, ReplyCallMs = replyCallMs,
                     HandOffMs = HandOffMs,
+                    MaxShare = MaxShare, RaisedSlices = RaisedSlices, EstimatedUnits = EstimatedUnits, MsPerUnit = MsPerUnit,
                     Requests = waiters.Length, Replied = json != null, Outcome = json != null ? "reply" : failure ?? "error",
                     // The scene numbers belong to the reply that won: a null answer (the deadline beat the worker) reports none, and neither
                     // does the tree the timer answered with while the worker was still on the scene.

@@ -625,13 +625,30 @@ namespace Bugsee.WrapperPolicy.Tests
             public readonly List<string> Replies = new List<string>();
             public readonly ManagedViewCaptureEngine Engine;
             public double SliceMs = 0.8;
+            /// <summary>The walk reports its progress (<see cref="IManagedViewProgress"/>) as the walker does, so its slices may get more than the base share.</summary>
+            public bool Progress;
+            /// <summary>With <see cref="Progress"/>: the walk cannot tell what is left (a root object's size could not be read).</summary>
+            public bool SizeUnknown;
+            /// <summary>The slice (1: the first) in which the walk is held up for <see cref="HitchMs"/> (a collection, the OS taking the thread).</summary>
+            public int HitchSlice = -1;
+            public double HitchMs;
+            int _slicesSeen;
 
-            sealed class Source : IManagedViewSource
+            sealed class ProgressSource : Source, IManagedViewProgress
+            {
+                public ProgressSource(BudgetRig rig, ManagedViewBudget budget) : base(rig, budget) { }
+                public long UnitsDone => Rig.Snap.Count;
+                public long UnitsLeft => Rig.SizeUnknown ? -1 : Left;
+            }
+
+            class Source : IManagedViewSource
             {
                 readonly BudgetRig _rig;
                 readonly bool _scene;
                 int _left;
                 bool _done;
+                protected BudgetRig Rig => _rig;
+                protected int Left => _left;
                 public Source(BudgetRig rig, ManagedViewBudget budget)
                 {
                     _rig = rig;
@@ -661,6 +678,7 @@ namespace Bugsee.WrapperPolicy.Tests
 
                 public bool Step(Func<bool> sliceExpired)
                 {
+                    if (++_rig._slicesSeen == _rig.HitchSlice) _rig.Now += _rig.HitchMs;
                     while (_left > 0)
                     {
                         if (_rig.Budget.IsExhausted || !_rig.Budget.TryTakeAfterCheck(2))
@@ -694,7 +712,7 @@ namespace Bugsee.WrapperPolicy.Tests
             public BudgetRig()
             {
                 Engine = new ManagedViewCaptureEngine(
-                    () => { var now = Now; Now += ClockStepMs; return now; }, Worker.Add, (d, a) => new Rig.Disposable(), b => { Budget = b; return new Source(this, b); }, s => { }, () => SliceMs, Stats.Add);
+                    () => { var now = Now; Now += ClockStepMs; return now; }, Worker.Add, (d, a) => new Rig.Disposable(), b => { Budget = b; return Progress ? new ProgressSource(this, b) : new Source(this, b); }, s => { }, () => SliceMs, Stats.Add);
             }
 
             public void Ask(SceneGraphCapture level = SceneGraphCapture.Structure) =>
@@ -942,6 +960,152 @@ namespace Bugsee.WrapperPolicy.Tests
             Assert.That(ManagedViewRequests.SnapshotDeadline(SceneGraphCapture.Structure), Is.EqualTo(ManagedViewRequests.SnapshotDeadlineMs));
             Assert.That(ManagedViewRequests.SnapshotDeadline(SceneGraphCapture.StructureWithNames), Is.EqualTo(ManagedViewRequests.SnapshotDeadlineMs));
             Assert.That(ManagedViewRequests.FlushTreeMs, Is.LessThan(ManagedViewRequests.SnapshotDeadlineMs));
+        }
+
+        // ---- the share of the frame a slice takes (ManagedViewSliceShare) ----
+
+        // Frames of `frameMs` with the base slice 5% of them; the slice ends where the walk's clock is (the clock only moves with the
+        // nodes read), and the next frame starts `frameMs` after the last one, or when the slice ended if it ran over. Returns the longest
+        // slice as a share of its frame.
+        static double RunFrames(BudgetRig rig, double frameMs, int maxFrames = 100)
+        {
+            rig.SliceMs = frameMs * ManagedViewSliceShare.Base;
+            var frameStart = rig.Now;
+            var longest = 0.0;
+            for (var f = 0; f < maxFrames && rig.Worker.Count == 0; f++)
+            {
+                var started = rig.Now;
+                rig.Engine.Pump();
+                longest = Math.Max(longest, (rig.Now - started) / frameMs);
+                frameStart += frameMs;
+                if (rig.Now < frameStart) rig.Now = frameStart;
+            }
+
+            return longest;
+        }
+
+        [Test]
+        public void AWalkThatNeedsMoreThanFivePercentGetsWhatItNeeds_AndEndsWhole()
+        {
+            // 10 us a node, 1700 nodes: 17 ms of walk in 250 ms of 60 Hz frames, about 7% of each frame. At 5% the walk is cut.
+            var fixedShare = new BudgetRig { MsPerNode = 0.010, SceneNodes = 1700 };
+            fixedShare.Ask();
+            RunFrames(fixedShare, 1000.0 / 60);
+            Assert.That(fixedShare.TreeCut || fixedShare.Snap.AnyTruncated, Is.True, "a walk that does not report its progress is sliced at 5%, as before: it does not fit");
+            fixedShare.RunWorker();
+            Assert.That(fixedShare.Stats[0].MaxShare, Is.EqualTo(ManagedViewSliceShare.Base));
+            Assert.That(fixedShare.Stats[0].RaisedSlices, Is.EqualTo(0));
+
+            var rig = new BudgetRig { MsPerNode = 0.010, SceneNodes = 1700, Progress = true };
+            rig.Ask();
+            var longest = RunFrames(rig, 1000.0 / 60);
+            Assert.That(rig.Worker.Count, Is.EqualTo(1));
+            Assert.That(rig.TreeCut, Is.False, "read whole");
+            Assert.That(rig.Snap.AnyTruncated, Is.False);
+            rig.RunWorker();
+            var st = rig.Stats[0];
+            Assert.That(st.HandOffMs, Is.LessThanOrEqualTo(ManagedViewRequests.SnapshotDeadlineMs), "inside the walk's window");
+            TestContext.WriteLine("handed off at " + st.HandOffMs + " ms, max share " + st.MaxShare + ", raised " + st.RaisedSlices + " of " + st.Slices);
+            Assert.That(st.Nodes, Is.EqualTo(1701));
+            Assert.That(st.MaxShare, Is.GreaterThan(ManagedViewSliceShare.Base).And.LessThan(0.09), "more than 5%, and only as much as it needed");
+            Assert.That(st.RaisedSlices, Is.GreaterThan(0));
+            Assert.That(longest, Is.LessThanOrEqualTo(st.MaxShare + 0.001), "no slice took more than it was given (one node over)");
+            Assert.That(st.EstimatedUnits, Is.EqualTo(1701));
+            Assert.That(st.MsPerUnit, Is.EqualTo(0.010).Within(0.002));
+        }
+
+        [Test]
+        public void AWalkThatFitsAtFivePercentIsNeverGivenMore()
+        {
+            var rig = new BudgetRig { MsPerNode = 0.010, SceneNodes = 900, Progress = true };
+            rig.Ask();
+            var longest = RunFrames(rig, 1000.0 / 60);
+            Assert.That(rig.TreeCut, Is.False);
+            rig.RunWorker();
+            Assert.That(rig.Stats[0].MaxShare, Is.EqualTo(ManagedViewSliceShare.Base));
+            Assert.That(rig.Stats[0].RaisedSlices, Is.EqualTo(0));
+            Assert.That(longest, Is.LessThanOrEqualTo(ManagedViewSliceShare.Base + 0.001));
+        }
+
+        [Test]
+        public void AWalkTooBigForTenPercentIsReadAtTenPercentAndCutByItsDeadline()
+        {
+            foreach (var frameMs in new[] { 1000.0 / 60, 1000.0 / 30 })
+            {
+                var rig = new BudgetRig { MsPerNode = 0.010, SceneNodes = 50000, Progress = true };
+                rig.Ask();
+                var longest = RunFrames(rig, frameMs);
+                Assert.That(rig.Worker.Count, Is.EqualTo(1));
+                Assert.That(rig.Snap.AnyTruncated, Is.True, "cut, as before");
+                rig.RunWorker();
+                var st = rig.Stats[0];
+                Assert.That(st.MaxShare, Is.EqualTo(ManagedViewSliceShare.Cap));
+                Assert.That(longest, Is.LessThanOrEqualTo(ManagedViewSliceShare.Cap + 0.001), "never more than 10% of the frame, at " + frameMs.ToString("F1") + " ms frames");
+                Assert.That(st.MaxSliceMs, Is.LessThanOrEqualTo(frameMs * ManagedViewSliceShare.Cap + 0.011), "a 30 fps game's slice is 10% of its own frame");
+                Assert.That(st.TotalMs, Is.LessThan(ManagedViewRequests.ReplyDeadlineMs));
+                Assert.That(st.Slices - st.RaisedSlices, Is.EqualTo(1 + ManagedViewSliceShare.MinSamples), "the first slice and the measured ones before the share may rise are at 5%");
+            }
+        }
+
+        [Test]
+        public void ThirtyFpsGetsTheSameShareOfItsFrameAsSixty()
+        {
+            // The same walk (7% of the frame at 60 fps): at 30 fps the frames are twice as long and half as many, so the share is about the
+            // same and the slice in ms twice as long, a share of the frame the game has.
+            var at60 = new BudgetRig { MsPerNode = 0.010, SceneNodes = 1700, Progress = true };
+            at60.Ask();
+            RunFrames(at60, 1000.0 / 60);
+            at60.RunWorker();
+            var at30 = new BudgetRig { MsPerNode = 0.010, SceneNodes = 1700, Progress = true };
+            at30.Ask();
+            RunFrames(at30, 1000.0 / 30);
+            at30.RunWorker();
+            Assert.That(at60.TreeCut, Is.False);
+            Assert.That(at30.TreeCut, Is.False);
+            Assert.That(at30.Stats[0].MaxShare, Is.GreaterThan(ManagedViewSliceShare.Base).And.LessThanOrEqualTo(ManagedViewSliceShare.Cap));
+            Assert.That(at30.Stats[0].MaxShare, Is.EqualTo(at60.Stats[0].MaxShare).Within(0.02));
+        }
+
+        [Test]
+        public void OneHitchInAMeasuredSliceDoesNotSendTheWalkToTheCap()
+        {
+            // The walk fits at 5% (900 nodes, 9 ms of walk); the second slice, the first one measured, is held up for 10 ms. Counted in full
+            // it would make a node cost about 0.1 ms and ask for the cap for the rest of the walk.
+            var rig = new BudgetRig { MsPerNode = 0.010, SceneNodes = 900, Progress = true, HitchSlice = 2, HitchMs = 10 };
+            rig.Ask();
+            RunFrames(rig, 1000.0 / 60);
+            rig.RunWorker();
+            var st = rig.Stats[0];
+            Assert.That(st.MaxShare, Is.LessThan(ManagedViewSliceShare.Cap), "the hitch is counted only up to half a slice past the limit");
+            Assert.That(rig.TreeCut, Is.False);
+            Assert.That(st.MsPerUnit, Is.LessThan(0.025));
+        }
+
+        [Test]
+        public void AWalkThatCannotTellWhatIsLeftIsSlicedAtFivePercent()
+        {
+            // Transform.hierarchyCount threw for a root object: the walk reports no size, and its slices are what they always were.
+            var rig = new BudgetRig { MsPerNode = 0.010, SceneNodes = 50000, Progress = true, SizeUnknown = true };
+            rig.Ask();
+            var longest = RunFrames(rig, 1000.0 / 60);
+            rig.RunWorker();
+            Assert.That(rig.Stats[0].MaxShare, Is.EqualTo(ManagedViewSliceShare.Base));
+            Assert.That(rig.Stats[0].EstimatedUnits, Is.EqualTo(-1));
+            Assert.That(longest, Is.LessThanOrEqualTo(ManagedViewSliceShare.Base + 0.001));
+        }
+
+        [Test]
+        public void APauseIsNotSlicedAndKeepsItsOwnShare()
+        {
+            // A walk that had its share raised: the pause still reads for FlushTreeMs and no longer.
+            var rig = new BudgetRig { MsPerNode = 0.015, Progress = true };
+            rig.Ask();
+            for (var f = 0; f < 6; f++) { rig.Engine.Pump(); rig.Now += 16.7; }
+            var before = rig.Now;
+            rig.Engine.Flush();
+            Assert.That(rig.Now - before, Is.GreaterThanOrEqualTo(ManagedViewRequests.FlushTreeMs).And.LessThan(ManagedViewRequests.FlushTreeMs + 1));
+            rig.RunWorker();
+            Assert.That(rig.Stats[0].MaxShare, Is.EqualTo(ManagedViewSliceShare.Cap), "the frames before the pause were raised");
         }
 
         [Test]
