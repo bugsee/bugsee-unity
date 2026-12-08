@@ -36,6 +36,22 @@ namespace Bugsee.Editor
                 return "Bugsee.xcframework has no BugseeSPI.h: it is older than iOS SDK 7.0.0, which the bridge needs.";
             }
 
+            // The bridge also uses the iOS SDK 7.2.0 report options (BugseeReportOptionVideoIncluded and the ...options: calls,
+            // declared in Bugsee.h): a 7.0.x or 7.1.x package would fail in Xcode with undeclared symbols instead of here.
+            bool has72 = false;
+            foreach (string header in Directory.GetFiles(framework, "Bugsee.h", SearchOption.AllDirectories))
+            {
+                if (File.ReadAllText(header).Contains("BugseeReportOptionVideoIncluded"))
+                {
+                    has72 = true;
+                    break;
+                }
+            }
+            if (!has72)
+            {
+                return "Bugsee.xcframework's Bugsee.h has no BugseeReportOptionVideoIncluded: it is older than iOS SDK 7.2.0, which the bridge needs.";
+            }
+
             // Every target path the manifest names must exist, or Xcode refuses the package ("invalid custom path").
             string manifest = StripLineComments(File.ReadAllText(Path.Combine(packageDir, "Package.swift")));
             foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(manifest, "path:\\s*\"([^\"]+)\""))

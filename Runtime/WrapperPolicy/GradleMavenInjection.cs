@@ -1300,7 +1300,8 @@ namespace Bugsee.WrapperPolicy
                     "wrapper's Launch/Relaunch/Stop handling assumes the lifecycle behaviour of bugsee-android 7.4.2 " +
                     "or newer (relaunch always calls back, stop cancels a relaunch); with an older SDK a Relaunch " +
                     "can stay unanswered until the 10 s deadline, and a Stop during a Relaunch can leave the SDK " +
-                    "running again after the Stop completed.");
+                    "running again after the Stop completed. Below bugsee-android 7.7.0, IReport.VideoIncluded and " +
+                    "Bugsee.Upload(..., options) call SDK methods that do not exist and throw (NoSuchMethodError).");
             }
 
             if (hasCore && !hasNdk)
