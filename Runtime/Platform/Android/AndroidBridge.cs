@@ -525,7 +525,7 @@ namespace Bugsee.Platform.Android
             if (_networkFilterProxy == null)
             {
                 _networkFilterProxy = new EventFilterProxy<INetworkEvent>(
-                    native => new AndroidNetworkEvent(native), FilterReplyWindow.NetworkFilterSdkTimeoutMs); // 10 s SDK timeout from the 7.6.1 AAR
+                    native => new AndroidNetworkEvent(native), FilterReplyWindow.NetworkFilterSdkTimeoutMs); // 10 s SDK timeout from the 7.5.0 AAR
                 _bugsee.CallStatic("setNetworkEventFilter", _networkFilterProxy);
             }
             _networkFilterProxy.SetFilter(filter);

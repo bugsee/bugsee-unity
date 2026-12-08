@@ -147,7 +147,7 @@ namespace Bugsee.WrapperPolicy
     }
 
     /// <summary>
-    /// The window in which an Android filter's reply is still wanted. The SDK's log filter, and from the published 7.6.1
+    /// The window in which an Android filter's reply is still wanted. The SDK's log filter, and from the published 7.5.0
     /// AAR its network filter, drop the event after 10 s and reuse the callback object for the next event; the SDK does
     /// not tell a late reply from the next event's own, so a reply after the window would complete the wrong event with
     /// this one's data. Past the window the wrapper does not reply at all. A filter the SDK never times out (breadcrumb;
@@ -160,7 +160,7 @@ namespace Bugsee.WrapperPolicy
         // timeout in a newer SDK would make the wrapper withhold replies the SDK still accepts.
         public const long LogFilterSdkTimeoutMs = 10000;
 
-        // The network filter's timeout, read from the 7.6.1 and 7.7.0 AARs ("Network event filter did not reply within
+        // The network filter's timeout, read from the 7.5.0, 7.6.0, 7.6.1 and 7.7.0 AARs ("Network event filter did not reply within
         // 10000 ms", a 10000 ms postDelayed; the callback, com.bugsee.library.P$a in 7.7.0, goes back to a pool on the
         // timeout and its run(NetworkEvent) completes whatever event it holds by then). Checked again on every bump with
         // the log filter's.
