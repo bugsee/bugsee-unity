@@ -270,6 +270,8 @@ namespace Bugsee.WrapperPolicy.Tests
             Assert.That(filter, Does.Not.Contain("callback?.Call(\"run\", result"));
             string bridge = File.ReadAllText(RepoFile("Runtime/Platform/Android/AndroidBridge.cs"));
             Assert.That(bridge, Does.Contain("new AndroidLogEvent(native), FilterReplyWindow.LogFilterSdkTimeoutMs"));
+            Assert.That(bridge, Does.Contain("new AndroidNetworkEvent(native), FilterReplyWindow.NetworkFilterSdkTimeoutMs"));
+            Assert.That(FilterReplyWindow.NetworkFilterSdkTimeoutMs, Is.EqualTo(10000));
 
             string ios = StripComments(File.ReadAllText(RepoFile("Runtime/Platform/IOS/IosNativeCallbacks.cs")));
             string onReport = ExtractMethodBody(ios, "static void OnReport(long requestId, int phase, int isTerminating, string json)");

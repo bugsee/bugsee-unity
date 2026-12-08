@@ -216,7 +216,8 @@ namespace Bugsee.WrapperPolicy.Tests
         // FilterReplyWindow.LogFilterSdkTimeoutMs (10 s) is the Android SDK's own log-filter timeout, read from these releases.
         // A newer SDK may change or drop it; re-read FILTER_CALLBACK_TIMEOUT_MS in its log provider, then add the version here.
         // 7.6.1 and 7.7.0 (the published AARs): "Log event filter did not reply within 10000 ms" and the same 10 s message for the
-        // network filter, which therefore also has an SDK timeout since at least 7.6.1 (unchanged in 7.7.0; see the documentation).
+        // network filter, which therefore also has an SDK timeout since at least 7.6.1 (unchanged in 7.7.0), mirrored by
+        // FilterReplyWindow.NetworkFilterSdkTimeoutMs. Re-check both on every bump.
         static readonly string[] VerifiedAndroidSdkVersions = { "7.4.1", "7.4.2", "7.5.0", "7.6.0", "7.6.1", "7.7.0" };
 
         [Test]
@@ -234,7 +235,8 @@ namespace Bugsee.WrapperPolicy.Tests
 
             Assert.That(VerifiedAndroidSdkVersions, Does.Contain(version),
                 "Android SDK " + version + " is pinned. Re-check the log filter timeout (10 s) that FilterReplyWindow.LogFilterSdkTimeoutMs "
-                + "mirrors, and whether the network filter now has one, then add the version to VerifiedAndroidSdkVersions.");
+                + "mirrors and the network filter timeout (10 s) that FilterReplyWindow.NetworkFilterSdkTimeoutMs mirrors, then add the version "
+                + "to VerifiedAndroidSdkVersions.");
         }
 
         [Test]

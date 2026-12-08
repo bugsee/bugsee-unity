@@ -723,6 +723,10 @@ namespace Bugsee.Sample
             Probe(options, Options.CaptureVideoFullscreenKeepRunning, true);
             // Android SDK 7.7.0: new, default true, so the probe sends the non-default false.
             Probe(options, Options.DetectAndReportExitMemoryLimit, false);
+            // Deprecated by Android SDK 7.7.0 (does nothing), still accepted and still gated: probe that it reaches the SDK.
+#pragma warning disable CS0618
+            Probe(options, Options.CaptureLogsUseAllSources, true);
+#pragma warning restore CS0618
             Probe(options, Options.CaptureRespectFlagSecure, false);
             Probe(options, Options.DetectAndReportExitUserRequested, true);
             Probe(options, Options.DetectAndReportExitOther, true);
