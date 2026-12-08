@@ -178,14 +178,17 @@ namespace Bugsee.WrapperPolicy.Tests
         {
             var clock = new Clock();
             var log = new FilterReplyWindow(FilterReplyWindow.LogFilterSdkTimeoutMs, () => clock.Now);
-            var network = new FilterReplyWindow(0, () => clock.Now);
+            var network = new FilterReplyWindow(FilterReplyWindow.NetworkFilterSdkTimeoutMs, () => clock.Now);
+            var breadcrumb = new FilterReplyWindow(0, () => clock.Now);
 
             clock.Now = 9999;
             Assert.That(log.IsOpen, Is.True);
+            Assert.That(network.IsOpen, Is.True);
             clock.Now = 10000;
             Assert.That(log.IsOpen, Is.False, "the SDK has dropped the event and may have reused its callback");
+            Assert.That(network.IsOpen, Is.False, "the SDK (AAR 7.5.0 and later) has dropped the event and may have reused its callback");
             clock.Now = 3600000;
-            Assert.That(network.IsOpen, Is.True, "the SDK never times it out: withholding the reply would lose the event");
+            Assert.That(breadcrumb.IsOpen, Is.True, "the SDK never times it out: withholding the reply would lose the event");
         }
 
         [Test]
