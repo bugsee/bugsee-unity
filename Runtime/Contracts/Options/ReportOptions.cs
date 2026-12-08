@@ -12,8 +12,9 @@ namespace Bugsee.Contracts.Options
     {
         /// <summary>
         /// A <c>bool</c>; <c>false</c> leaves the captured video out of the report the call creates (default: the video is
-        /// included). Read by <c>LogException</c> and <c>Upload</c> on both platforms. Only a <c>bool</c> counts: a number
-        /// (0 or 1) is not a boolean and is ignored. Everything else in the report is kept; the report lists the video as
+        /// included). Read by <c>LogException</c> and <c>Upload</c> on both platforms; <c>LogUnhandledException</c> takes no
+        /// options (a report handler can still set <see cref="Bugsee.Contracts.Reporting.IReport.VideoIncluded"/> on its report).
+        /// Only a <c>bool</c> counts: a number (0 or 1) is not a boolean and is ignored, and both SDKs log it. Everything else in the report is kept; the report lists the video as
         /// absent, with the reason <c>excluded_by_app</c> (or a more specific one, such as <c>not_enabled</c>, when there was no
         /// video anyway). It is the report's initial <see cref="Bugsee.Contracts.Reporting.IReport.VideoIncluded"/>, which a
         /// report handler still sees and can change. Only this report's video is left out: frames already captured are not
