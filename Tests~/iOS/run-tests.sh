@@ -3,9 +3,9 @@ set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)"
 BUILD="$ROOT/Tests~/iOS/.build"
-ZIP="$BUILD/Bugsee-7.1.0.zip"
-URL="https://download.bugsee.com/sdk/ios/spm/Bugsee-7.1.0.zip"
-CHECKSUM="ab519c2448cace511456bcdef2b5b3ad5abc02d1336b4c9c59d8b404ea1731ff"
+ZIP="$BUILD/Bugsee-7.2.0.zip"
+URL="https://download.bugsee.com/sdk/ios/spm/Bugsee-7.2.0.zip"
+CHECKSUM="c165a6f1281eb22d2a3a1d9eae5d2847ddbea56415da994ebf73474c9669d949"
 
 # A local SDK build (Tools~/scripts/assemble-local-ios-sdk.sh) replaces the published zip: pass its package
 # directory (or its Bugsee.xcframework), or set BUGSEE_IOS_SDK_LOCAL_PACKAGE, as for the Unity export.

@@ -78,7 +78,7 @@ do
   fi
 done
 
-ok "iOS native SDK via remote SPM (github.com/bugsee/spm ${IOS_SDK_VERSION:-7.1.0})"
+ok "iOS native SDK via remote SPM (github.com/bugsee/spm ${IOS_SDK_VERSION:-7.2.0})"
 
 extract_macho_uuid() {
   local bin="$1"

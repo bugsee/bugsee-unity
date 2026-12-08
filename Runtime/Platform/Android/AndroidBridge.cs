@@ -388,12 +388,29 @@ namespace Bugsee.Platform.Android
             }
         }
 
-        public void Upload(string summary, string description, IssueSeverity? severity, IList<string> labels)
+        public void Upload(string summary, string description, IssueSeverity? severity, IList<string> labels, IDictionary<string, object> options)
         {
             using (var sev = OptionalSeverity(severity))
             using (var javaLabels = ToJavaStringList(labels))
             {
-                _bugsee.CallStatic("upload", summary ?? "", description ?? "", sev, javaLabels);
+                if (options == null || options.Count == 0)
+                {
+                    _bugsee.CallStatic("upload", summary ?? "", description ?? "", sev, javaLabels);
+                    return;
+                }
+
+                // upload(String, String, IssueSeverity, List, Map) (Android SDK 7.7.0): the SDK reads ReportOptions.VideoIncluded
+                // there and ignores the other keys. Entries with a null key or value are left out, as in LogException.
+                using (var map = new AndroidJavaObject("java.util.HashMap"))
+                {
+                    foreach (var kv in options)
+                    {
+                        if (kv.Key == null || kv.Value == null) continue;
+                        using (var boxed = Box(kv.Value))
+                            map.Call<AndroidJavaObject>("put", kv.Key, boxed)?.Dispose();
+                    }
+                    _bugsee.CallStatic("upload", summary ?? "", description ?? "", sev, javaLabels, map);
+                }
             }
         }
 

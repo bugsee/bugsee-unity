@@ -51,7 +51,8 @@ namespace Bugsee.Platform
         void TestCrash();
 
         void ShowReportDialog(string summary, string description, IssueSeverity? severity, IList<string> labels);
-        void Upload(string summary, string description, IssueSeverity? severity, IList<string> labels);
+        /// <param name="options">Per-call report options (<see cref="Bugsee.Contracts.Options.ReportOptions"/>), or null.</param>
+        void Upload(string summary, string description, IssueSeverity? severity, IList<string> labels, IDictionary<string, object> options);
 
         /// <summary>Relay a lightweight notification to the app's messaging integrations (no report is created).</summary>
         void Notify(string title, string body, IssueSeverity severity, IDictionary<string, string> fields, bool urgent);

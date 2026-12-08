@@ -40,6 +40,9 @@ namespace Bugsee.Contracts.Options
         public const string DetectAndReportExitPackageStateChanged = "com.bugsee.option.detect.exit.package_state_changed";
         public const string DetectAndReportExitOther = "com.bugsee.option.detect.exit.other";
         public const string DetectAndReportExitUnknown = "com.bugsee.option.detect.exit.unknown";
+        /// <summary>Android only (SDK 7.7.0 and later): bool, default true. Reports a kill by the Android 17 Memory Limiter as
+        /// an <c>AppExit::MemoryLimit</c> exit; false turns that off. Needs <see cref="DetectAndReportExit"/>.</summary>
+        public const string DetectAndReportExitMemoryLimit = "com.bugsee.option.detect.exit.memory_limit";
         public const string DetectAndReportHang = "com.bugsee.option.detect.hang";
         public const string DetectAndReportHangFairLevel = "com.bugsee.option.detect.hang.level.fair";
         public const string DetectAndReportHangMediumLevel = "com.bugsee.option.detect.hang.level.medium";
@@ -52,6 +55,8 @@ namespace Bugsee.Contracts.Options
         public const string DetectFrustration = "com.bugsee.option.detect.frustration";
         public const string CaptureLogs = "com.bugsee.option.capture.logs";
         public const string CaptureLogsLevel = "com.bugsee.option.capture.logs.level";
+        /// <summary>Android only. Deprecated by the Android SDK in 7.7.0, where it does nothing (the key is still accepted).</summary>
+        [System.Obsolete("Deprecated by the Android SDK in 7.7.0: the option does nothing. Remove it.")]
         public const string CaptureLogsUseAllSources = "com.bugsee.option.capture.logs.allsources";
         public const string CaptureScreenshot = "com.bugsee.option.capture.screenshot";
         public const string CaptureScreenshotScale = "com.bugsee.option.capture.screenshot.scale";

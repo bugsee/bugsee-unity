@@ -492,6 +492,14 @@ namespace Bugsee.Sample
                         StartCoroutine(VhE2E.RunSecureReport("e2e-vhsecure-" + _e2eRunId));
                     }
                     break;
+                case "novideo":
+                    // Per-report video exclusion (Android SDK 7.7.0, iOS SDK 7.2.0): options, handler and CreateReport paths.
+                    if (_e2ePhase == 0 && _e2eTimer >= 5f && (Bugsee.IsLaunched || _e2eTimer >= 60f))
+                    {
+                        _e2ePhase = 99;
+                        StartCoroutine(VideoIncludedE2E.Run(_e2eRunId));
+                    }
+                    break;
                 case "screenshots":
                     // Report-handler screenshot API: list, read, replace, refuse, remove, changed flag (issue #224).
                     if (_e2ePhase == 0 && _e2eTimer >= 5f && (Bugsee.IsLaunched || _e2eTimer >= 60f))
@@ -713,7 +721,8 @@ namespace Bugsee.Sample
             Probe(options, Options.CaptureVideoSecureScrolling, true);
             Probe(options, Options.CaptureVideoFullscreenRememberUserDecision, true);
             Probe(options, Options.CaptureVideoFullscreenKeepRunning, true);
-            Probe(options, Options.CaptureLogsUseAllSources, true);
+            // Android SDK 7.7.0: new, default true, so the probe sends the non-default false.
+            Probe(options, Options.DetectAndReportExitMemoryLimit, false);
             Probe(options, Options.CaptureRespectFlagSecure, false);
             Probe(options, Options.DetectAndReportExitUserRequested, true);
             Probe(options, Options.DetectAndReportExitOther, true);

@@ -76,10 +76,17 @@ namespace Bugsee.Platform.IOS
 
         /// <summary>The <c>attributes</c> object of the native report JSON with value kinds intact; empty when
         /// absent, null when the JSON cannot be read (malformed, or nested past the depth limit), so the caller can say so.</summary>
-        internal static Dictionary<string, object> ReadAttributes(string json)
+        internal static Dictionary<string, object> ReadAttributes(string json) => ReadAttributes(json, out _);
+
+        /// <param name="videoIncluded">The report's <c>videoIncluded</c> as native sent it (iOS SDK 7.2.0); true when the JSON
+        /// has no boolean under that key (the SDK's default), including when it cannot be read.</param>
+        internal static Dictionary<string, object> ReadAttributes(string json, out bool videoIncluded)
         {
+            videoIncluded = true;
             var root = JsonRead.Object(json);
             if (root == null) return null;
+            if (root.TryGetValue("videoIncluded", out var video) && video is bool included)
+                videoIncluded = included;
             if (root.TryGetValue("attributes", out var value) && value is Dictionary<string, object> map)
                 return map;
             return new Dictionary<string, object>();
@@ -115,6 +122,23 @@ namespace Bugsee.Platform.IOS
             get => IssueSeverityWire.TryFromWire(_dto.severity, out var severity) ? severity : (IssueSeverity?)null;
             set => _dto.severity = value.HasValue ? (int)value.Value : 0;
         }
+
+        // Sent back only once set, so a handler that never touches it leaves the native value alone.
+        bool _videoIncluded = true;
+        bool _videoIncludedDirty;
+
+        public bool VideoIncluded
+        {
+            get => _videoIncluded;
+            set
+            {
+                _videoIncluded = value;
+                _videoIncludedDirty = true;
+            }
+        }
+
+        /// <summary>The value the native report holds (from <see cref="ReadAttributes(string, out bool)"/>); not a change.</summary>
+        internal void InitVideoIncluded(bool nativeValue) => _videoIncluded = nativeValue;
 
         public IReadOnlyDictionary<string, object> Attributes => _attributes;
 
@@ -262,6 +286,9 @@ namespace Bugsee.Platform.IOS
                 sb.Append(',');
                 sb.Append("\"severity\":").Append(_dto.severity.ToString(System.Globalization.CultureInfo.InvariantCulture));
             }
+
+            if (_videoIncludedDirty)
+                sb.Append(",\"videoIncluded\":").Append(_videoIncluded ? "true" : "false");
 
             if (_labelsDirty)
             {

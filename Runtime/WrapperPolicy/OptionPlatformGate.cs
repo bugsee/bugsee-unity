@@ -57,9 +57,12 @@ namespace Bugsee.WrapperPolicy
                 Options.DetectAndReportExitPackageStateChanged,
                 Options.DetectAndReportExitOther,
                 Options.DetectAndReportExitUnknown,
+                Options.DetectAndReportExitMemoryLimit,
                 Options.ReportingTriggerByNotification,
                 Options.ReportingTriggerByBroadcast,
+#pragma warning disable CS0618 // deprecated by the Android SDK (7.7.0) but still an Android key, so still gated on iOS
                 Options.CaptureLogsUseAllSources,
+#pragma warning restore CS0618
                 Options.CaptureRespectFlagSecure,
                 Options.CaptureVideoMode,
                 Options.CaptureVideoUsingCustomMuxer,

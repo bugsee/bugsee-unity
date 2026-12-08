@@ -765,8 +765,13 @@ namespace Bugsee.Platform.IOS
         public void ShowReportDialog(string summary, string description, IssueSeverity? severity, IList<string> labels) =>
             _bugsee_show_report(summary ?? "", description ?? "", IssueSeverityWire.ToWire(severity), ToJsonStringArray(labels));
 
-        public void Upload(string summary, string description, IssueSeverity? severity, IList<string> labels) =>
-            _bugsee_upload(summary ?? "", description ?? "", IssueSeverityWire.ToWire(severity), ToJsonStringArray(labels));
+        public void Upload(string summary, string description, IssueSeverity? severity, IList<string> labels, IDictionary<string, object> options) =>
+            _bugsee_upload(summary ?? "", description ?? "", IssueSeverityWire.ToWire(severity), ToJsonStringArray(labels),
+                UploadOptionsJson(options));
+
+        // Null for no options, so the bridge keeps the overloads without them.
+        static string UploadOptionsJson(IDictionary<string, object> options) =>
+            options == null || options.Count == 0 ? null : ToJsonObject(options);
 
         public void Notify(string title, string body, IssueSeverity severity, IDictionary<string, string> fields, bool urgent) =>
             _bugsee_notify(title ?? "", NotifyPolicy.Body(body), (int)severity,
@@ -1086,7 +1091,7 @@ namespace Bugsee.Platform.IOS
         [DllImport("__Internal")] static extern void _bugsee_test_crash();
         [DllImport("__Internal")] static extern int _bugsee_exception_options_dropped();
         [DllImport("__Internal")] static extern void _bugsee_show_report(string summary, string description, int severity, string labelsJson);
-        [DllImport("__Internal")] static extern void _bugsee_upload(string summary, string description, int severity, string labelsJson);
+        [DllImport("__Internal")] static extern void _bugsee_upload(string summary, string description, int severity, string labelsJson, string optionsJson);
         [DllImport("__Internal")] static extern void _bugsee_notify(string title, string body, int severity, string fieldsJson, int urgent);
         [DllImport("__Internal")] static extern IntPtr _bugsee_get_launch_options();
         [DllImport("__Internal")] static extern IntPtr _bugsee_get_host_launch_options();
@@ -1271,6 +1276,12 @@ namespace Bugsee.Platform.IOS
             {
                 get => _inner.Severity;
                 set => _inner.Severity = value;
+            }
+
+            public bool VideoIncluded
+            {
+                get => _inner.VideoIncluded;
+                set => _inner.VideoIncluded = value;
             }
 
             public IReadOnlyDictionary<string, object> Attributes => _inner.Attributes;

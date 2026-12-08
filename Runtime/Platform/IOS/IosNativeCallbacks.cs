@@ -269,10 +269,11 @@ namespace Bugsee.Platform.IOS
                     var handler = _reportHandler;
                     // attributes are read separately: JsonUtility cannot hold free-form values or keep a scalar's kind.
                     var dto = JsonUtility.FromJson<IosReportDto>(json ?? "{}");
-                    var attributes = IosReport.ReadAttributes(json);
+                    var attributes = IosReport.ReadAttributes(json, out var videoIncluded);
                     if (attributes == null)
                         Debug.LogWarning("[Bugsee] The report's attributes could not be read (malformed or nested too deep); the report handler sees none. Native keeps them unless the handler sets attributes or clears them all.");
                     report = new IosReport(dto, attributes, requestId);
+                    report.InitVideoIncluded(videoIncluded);
 
                     if (handler == null)
                     {
@@ -298,6 +299,11 @@ namespace Bugsee.Platform.IOS
                 report?.ReleaseSnapshotFiles();
             }
 
+            // iOS SDK 7.2.0 and later call report handlers on a background queue of the SDK's, never the main thread, and
+            // wait for the completion (not for this call), so the handler is queued to Unity's thread and this returns at
+            // once: holding the SDK's queue would hold every other report's handlers. A hang report's handler therefore
+            // runs when the main thread is free again, if that is within the 30 s the SDK waits (the guard above skips it
+            // otherwise). The synchronous branch is kept for an SDK that calls on the main thread (7.1.0 and earlier).
             if (MainThreadDispatcher.IsMainThread)
                 Work();
             else

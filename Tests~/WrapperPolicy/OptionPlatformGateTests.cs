@@ -94,7 +94,9 @@ namespace Bugsee.WrapperPolicy.Tests
 
             expected.Add(Options.ReportingTriggerByNotification);
             expected.Add(Options.ReportingTriggerByBroadcast);
+#pragma warning disable CS0618 // deprecated by the Android SDK (7.7.0), still an Android-only key
             expected.Add(Options.CaptureLogsUseAllSources);
+#pragma warning restore CS0618
             expected.Add(Options.CaptureRespectFlagSecure);
             expected.Add(Options.CaptureVideoMode);
             expected.Add(Options.CaptureVideoUsingCustomMuxer);

@@ -1,4 +1,4 @@
 # Vendored by Tools~/scripts/update-options-manifest.sh: <sdk>|<version>|<source>|<sha256 of the file>.
 # Verbatim copies of the SDK-published manifests; checked by Tests~/WrapperPolicy/OptionsManifestTests.cs.
-android|7.6.1|https://download.bugsee.com/sdk/options/android/7.6.1.json|1ae44a358f9f330c4e1d04a90334cf1c63ddd685c2e4a7b45c78d9f31ea736b2
-ios|7.1.0|https://download.bugsee.com/sdk/options/ios/7.1.0.json|d026af23b5fced51d41bb4e1aa2dc31f84b25bc3b1eeb0ee2bc66817e7da26e2
+android|7.7.0|https://download.bugsee.com/sdk/options/android/7.7.0.json|ad05e88b1d2713dd134798165fea9bba966ed020c81845ebd59000b286bd05b1
+ios|7.2.0|https://download.bugsee.com/sdk/options/ios/7.2.0.json|d4355448c4e1b536e93fcdaaf9f6fe8b7d9667d8631a1c3f5b93411645ed95e4

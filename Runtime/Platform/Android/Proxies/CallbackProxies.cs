@@ -400,7 +400,8 @@ namespace Bugsee.Platform.Android
 
                 if (report == null)
                 {
-                    Debug.LogError("[Bugsee] CreateReport failed.");
+                    // Android SDK 7.7.0 and later refuse createReport while the SDK is not launched.
+                    Debug.LogError("[Bugsee] CreateReport failed: the SDK made no report (it refuses one while it is not launched).");
                     return;
                 }
 
