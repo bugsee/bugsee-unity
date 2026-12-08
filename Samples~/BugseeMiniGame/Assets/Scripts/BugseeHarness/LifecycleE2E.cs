@@ -15,11 +15,12 @@ namespace Bugsee.Sample
     ///
     /// Part 1, "RAW": calls the native SDK's <c>Bugsee.relaunch / stop / launch</c> directly (bypassing the wrapper's lifecycle
     /// machine) and logs what the SDK itself answers, so the same scenario run against builds with different SDK versions (7.4.1, 7.4.2,
-    /// 7.5.0, 7.6.0, 7.6.1) shows what changed: <c>[Sample] lifecycle RAW name :: ...</c> lines. They are information; PASS/FAIL is judged only when the
+    /// 7.5.0, 7.6.0, 7.6.1, 7.7.0) shows what changed: <c>[Sample] lifecycle RAW name :: ...</c> lines. They are information; PASS/FAIL is judged only when the
     /// SDK version the harness reads is in <c>JudgedSdkVersions</c> (the running SDK's <c>Bugsee.getSdkVersion()</c> from 7.6.0, its <c>BuildConfig</c>
     /// before that when it can be read, else the package's pinned version, which the Gradle dependency also follows). Judged: 7.4.2, the version the
-    /// wrapper models, and 7.5.0, 7.6.0 and 7.6.1, whose lifecycle scenarios were run on an HONOR WOD-LX1 (Android 14) (7.5.0 also on a Samsung SM-T725,
-    /// Android 11) with the 7.4.2 expectations unchanged: 0 failures.
+    /// wrapper models, and 7.5.0, 7.6.0, 7.6.1 and 7.7.0, whose lifecycle scenarios were run on an HONOR WOD-LX1 (Android 14) (7.5.0 also on a Samsung SM-T725,
+    /// Android 11) with the 7.4.2 expectations unchanged: 0 failures (7.7.0: a release IL2CPP build, run unjudged first, every raw
+    /// sequence matching the 7.4.2 baseline, then judged once 7.7.0 was listed: 20 PASS, the 5 raw SDK sequences and 15 facade checks).
     ///
     /// Part 2: the same sequences through the public facade (the lifecycle machine), judged when the SDK is in <c>JudgedSdkVersions</c>:
     /// <c>[Sample] lifecycle PASS|FAIL name :: detail</c>, ending with <c>lifecycle e2e done failures=N</c>.
@@ -55,7 +56,7 @@ namespace Bugsee.Sample
         }
         // Android SDK versions whose lifecycle behaviour the expectations below were checked against. On any other version the
         // scenarios only log. A policy test (LifecycleE2EJudgedVersionsTests) fails when the pinned SDK is not listed here.
-        static readonly string[] JudgedSdkVersions = { "7.4.2", "7.5.0", "7.6.0", "7.6.1" };
+        static readonly string[] JudgedSdkVersions = { "7.4.2", "7.5.0", "7.6.0", "7.6.1", "7.7.0" };
         static bool _judge;
         static readonly Stopwatch Clock = Stopwatch.StartNew();
 
