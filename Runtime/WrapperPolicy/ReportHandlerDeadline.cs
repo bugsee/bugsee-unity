@@ -147,18 +147,24 @@ namespace Bugsee.WrapperPolicy
     }
 
     /// <summary>
-    /// The window in which an Android filter's reply is still wanted. The SDK's log filter drops the event after 10 s and
-    /// reuses its callback object for the next event; the SDK does not tell a late reply from the next event's own, so
-    /// a reply after the window would complete the wrong event with this one's data. Past the window the wrapper does
-    /// not reply at all. A filter the SDK never times out (network and breadcrumb in 7.4.1/7.4.2) has no window: a reply
-    /// is always wanted, and dropping it would lose the event.
+    /// The window in which an Android filter's reply is still wanted. The SDK's log filter, and from the published 7.5.0
+    /// AAR its network filter, drop the event after 10 s and reuse the callback object for the next event; the SDK does
+    /// not tell a late reply from the next event's own, so a reply after the window would complete the wrong event with
+    /// this one's data. Past the window the wrapper does not reply at all. A filter the SDK never times out (breadcrumb;
+    /// network in 7.4.1/7.4.2) has no window: a reply is always wanted, and dropping it would lose the event.
     /// </summary>
     public sealed class FilterReplyWindow
     {
-        // The Android SDK's FILTER_CALLBACK_TIMEOUT_MS for the log filter, read from the 7.4.1 to 7.6.1 releases. A test
+        // The Android SDK's FILTER_CALLBACK_TIMEOUT_MS for the log filter, read from the 7.4.1 to 7.7.0 releases. A test
         // fails when the pinned Android SDK version changes, so this is checked again on every bump: a longer or absent
         // timeout in a newer SDK would make the wrapper withhold replies the SDK still accepts.
         public const long LogFilterSdkTimeoutMs = 10000;
+
+        // The network filter's timeout, read from the 7.5.0, 7.6.0, 7.6.1 and 7.7.0 AARs ("Network event filter did not reply within
+        // 10000 ms", a 10000 ms postDelayed; the callback, com.bugsee.library.P$a in 7.7.0, goes back to a pool on the
+        // timeout and its run(NetworkEvent) completes whatever event it holds by then). Checked again on every bump with
+        // the log filter's.
+        public const long NetworkFilterSdkTimeoutMs = 10000;
 
         readonly long _deadlineMs;
         readonly Func<long> _nowMs;

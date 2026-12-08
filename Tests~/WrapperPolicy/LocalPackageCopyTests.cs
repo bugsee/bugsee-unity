@@ -29,6 +29,7 @@ namespace Bugsee.WrapperPolicy.Tests
             File.WriteAllText(Path.Combine(dir, "Package.swift"), "// path: \"Sources/Commented\"\n.target(name: \"A\", path: \"Sources/BugseeSwiftUI\"), .target(name: \"B\", path: \"Sources/BugseeCrashExtension\")");
             Directory.CreateDirectory(Path.Combine(dir, "Bugsee.xcframework", "ios-arm64", "Bugsee.framework", "Headers"));
             File.WriteAllText(Path.Combine(dir, "Bugsee.xcframework", "ios-arm64", "Bugsee.framework", "Headers", "BugseeSPI.h"), "// spi");
+            File.WriteAllText(Path.Combine(dir, "Bugsee.xcframework", "ios-arm64", "Bugsee.framework", "Headers", "Bugsee.h"), "extern BugseeReportOption const BugseeReportOptionVideoIncluded;");
             File.WriteAllText(Path.Combine(dir, "Bugsee.xcframework", "ios-arm64", "Bugsee.framework", "Versions", "A", "Bugsee"), "binary");
             File.CreateSymbolicLink(Path.Combine(dir, "Bugsee.xcframework", "ios-arm64", "Bugsee.framework", "Versions", "Current"), "A");
             Directory.CreateDirectory(Path.Combine(dir, "Sources", "BugseeSwiftUI"));
@@ -85,6 +86,10 @@ namespace Bugsee.WrapperPolicy.Tests
             string old = MakePackage("old");
             File.Delete(Path.Combine(old, "Bugsee.xcframework", "ios-arm64", "Bugsee.framework", "Headers", "BugseeSPI.h"));
             Assert.That(LocalPackageCopy.Problem(old), Does.Contain("BugseeSPI.h"));
+
+            string pre72 = MakePackage("pre72");
+            File.WriteAllText(Path.Combine(pre72, "Bugsee.xcframework", "ios-arm64", "Bugsee.framework", "Headers", "Bugsee.h"), "// 7.1.0: no report options");
+            Assert.That(LocalPackageCopy.Problem(pre72), Does.Contain("7.2.0"));
 
             string noExtension = MakePackage("noext");
             Directory.Delete(Path.Combine(noExtension, "Sources", "BugseeCrashExtension"), true);

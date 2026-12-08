@@ -376,13 +376,15 @@ namespace Bugsee.WrapperPolicy.Tests
         }
 
         [Test]
-        public void Bridge_uses_the_beta7_exception_and_delete_api_only()
+        public void Bridge_uses_the_7_2_exception_options_and_delete_api_only()
         {
             string bridge = Read("Plugins", "iOS", "BugseeUnityBridge.mm");
             Assert.That(bridge, Does.Not.Contain("BugseeExceptionLoggingOptions"));
             Assert.That(bridge, Does.Not.Contain("options:BugseeExceptionOptionsFrom"));
-            Assert.That(bridge, Does.Contain("domain:finalName"));
-            Assert.That(bridge, Does.Contain("skipFrames:BugseeExceptionSkipFrames(options)"));
+            // iOS SDK 7.2.0: +logException:reason:options:completion:, with the wrapper's domain and the checked skipFrames.
+            Assert.That(bridge, Does.Contain("options:BugseeExceptionSdkOptions(options, finalName)"));
+            Assert.That(bridge, Does.Contain("sdk[BugseeReportOptionDomain] = domain;"));
+            Assert.That(bridge, Does.Contain("sdk[BugseeReportOptionSkipFrames] = @(BugseeExceptionSkipFrames(options));"));
             Assert.That(bridge, Does.Contain("[Bugsee deleteCollectedDataOnDevice:done];"));
             string callbacks = Read("Plugins", "iOS", "BugseeUnityCallbacks.mm");
             Assert.That(callbacks, Does.Not.Contain("addLabels"));

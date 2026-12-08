@@ -178,14 +178,17 @@ namespace Bugsee.WrapperPolicy.Tests
         {
             var clock = new Clock();
             var log = new FilterReplyWindow(FilterReplyWindow.LogFilterSdkTimeoutMs, () => clock.Now);
-            var network = new FilterReplyWindow(0, () => clock.Now);
+            var network = new FilterReplyWindow(FilterReplyWindow.NetworkFilterSdkTimeoutMs, () => clock.Now);
+            var breadcrumb = new FilterReplyWindow(0, () => clock.Now);
 
             clock.Now = 9999;
             Assert.That(log.IsOpen, Is.True);
+            Assert.That(network.IsOpen, Is.True);
             clock.Now = 10000;
             Assert.That(log.IsOpen, Is.False, "the SDK has dropped the event and may have reused its callback");
+            Assert.That(network.IsOpen, Is.False, "the SDK (AAR 7.5.0 and later) has dropped the event and may have reused its callback");
             clock.Now = 3600000;
-            Assert.That(network.IsOpen, Is.True, "the SDK never times it out: withholding the reply would lose the event");
+            Assert.That(breadcrumb.IsOpen, Is.True, "the SDK never times it out: withholding the reply would lose the event");
         }
 
         [Test]
@@ -215,7 +218,10 @@ namespace Bugsee.WrapperPolicy.Tests
 
         // FilterReplyWindow.LogFilterSdkTimeoutMs (10 s) is the Android SDK's own log-filter timeout, read from these releases.
         // A newer SDK may change or drop it; re-read FILTER_CALLBACK_TIMEOUT_MS in its log provider, then add the version here.
-        static readonly string[] VerifiedAndroidSdkVersions = { "7.4.1", "7.4.2", "7.5.0", "7.6.0", "7.6.1" };
+        // 7.6.1 and 7.7.0 (the published AARs): "Log event filter did not reply within 10000 ms" and the same 10 s message for the
+        // network filter, which therefore also has an SDK timeout since 7.5.0 (the string is in the 7.5.0, 7.6.0 and 7.6.1 AARs) (unchanged in 7.7.0), mirrored by
+        // FilterReplyWindow.NetworkFilterSdkTimeoutMs. Re-check both on every bump.
+        static readonly string[] VerifiedAndroidSdkVersions = { "7.4.1", "7.4.2", "7.5.0", "7.6.0", "7.6.1", "7.7.0" };
 
         [Test]
         public void The_log_filter_window_is_rechecked_when_the_pinned_android_sdk_changes()
@@ -232,7 +238,8 @@ namespace Bugsee.WrapperPolicy.Tests
 
             Assert.That(VerifiedAndroidSdkVersions, Does.Contain(version),
                 "Android SDK " + version + " is pinned. Re-check the log filter timeout (10 s) that FilterReplyWindow.LogFilterSdkTimeoutMs "
-                + "mirrors, and whether the network filter now has one, then add the version to VerifiedAndroidSdkVersions.");
+                + "mirrors and the network filter timeout (10 s) that FilterReplyWindow.NetworkFilterSdkTimeoutMs mirrors, then add the version "
+                + "to VerifiedAndroidSdkVersions.");
         }
 
         [Test]

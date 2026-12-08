@@ -153,13 +153,42 @@ namespace Bugsee.WrapperPolicy.Tests
         }
 
         [Test]
+        public void Video_included_is_read_from_native_and_sent_back_only_once_set()
+        {
+            IosReport.ReadAttributes("{\"id\":\"r\",\"videoIncluded\":false}", out var included);
+            Assert.That(included, Is.False);
+            IosReport.ReadAttributes("{\"id\":\"r\"}", out included);
+            Assert.That(included, Is.True, "absent: the SDK default");
+            IosReport.ReadAttributes("{\"id\":\"r\",\"videoIncluded\":0}", out included);
+            Assert.That(included, Is.True, "a number is not a boolean");
+            IosReport.ReadAttributes("{\"attributes\":", out included);
+            Assert.That(included, Is.True, "unreadable JSON");
+
+            var untouched = new IosReport(new IosReportDto());
+            untouched.InitVideoIncluded(false);
+            Assert.That(untouched.VideoIncluded, Is.False);
+            Assert.That(untouched.ToResultJson(), Does.Not.Contain("videoIncluded"), "the native value is not echoed back as a change");
+
+            var excluded = new IosReport(new IosReportDto());
+            Assert.That(excluded.VideoIncluded, Is.True, "a managed snapshot starts with the video included");
+            excluded.VideoIncluded = false;
+            Assert.That(excluded.ToResultJson(), Does.Contain(",\"videoIncluded\":false"));
+
+            var restored = new IosReport(new IosReportDto());
+            restored.InitVideoIncluded(false);
+            restored.VideoIncluded = true;
+            Assert.That(restored.ToResultJson(), Does.Contain(",\"videoIncluded\":true"));
+        }
+
+        [Test]
         public void The_native_report_path_reads_attributes_with_their_kinds()
         {
             var dir = TestContext.CurrentContext.TestDirectory;
             while (dir != null && !File.Exists(Path.Combine(dir, "package.json"))) dir = Path.GetDirectoryName(dir);
             var callbacks = File.ReadAllText(Path.Combine(dir ?? "", "Runtime/Platform/IOS/IosNativeCallbacks.cs"));
             var events = File.ReadAllText(Path.Combine(dir ?? "", "Runtime/Platform/IOS/IosExchangeEvents.cs"));
-            Assert.That(callbacks, Does.Contain("IosReport.ReadAttributes(json)"));
+            Assert.That(callbacks, Does.Contain("IosReport.ReadAttributes(json, out var videoIncluded)"));
+            Assert.That(callbacks, Does.Contain("report.InitVideoIncluded(videoIncluded)"), "the handler's report starts from the native videoIncluded");
             Assert.That(callbacks, Does.Not.Contain("NormalizeReport"));
             Assert.That(events, Does.Not.Contain("NormalizeReport"));
         }

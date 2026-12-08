@@ -82,6 +82,13 @@ namespace Bugsee.Contracts.Options
             set => Set(Options.DetectAndReportExitUnknown, value);
         }
 
+        /// <summary>Android SDK 7.7.0 and later: reports a kill by the Android 17 Memory Limiter as an <c>AppExit::MemoryLimit</c>
+        /// exit. Default when omitted: true. Needs <see cref="DetectAndReportExit"/>.</summary>
+        public bool DetectAndReportExitMemoryLimit
+        {
+            set => Set(Options.DetectAndReportExitMemoryLimit, value);
+        }
+
         /// <summary>
         /// Report a low-memory kill of a process that was not in the foreground at death as a non-fatal error instead of
         /// a crash (foreground kills stay crashes). Default when omitted: false. Needs <see cref="DetectAndReportExitLowMemory"/>
@@ -144,6 +151,8 @@ namespace Bugsee.Contracts.Options
             set => Set(Options.CaptureNetworkOnLaunch, value);
         }
 
+        /// <summary>Deprecated by the Android SDK in 7.7.0, where it does nothing (the key is still accepted).</summary>
+        [System.Obsolete("Deprecated by the Android SDK in 7.7.0: the option does nothing. Remove it.")]
         public bool CaptureLogsUseAllSources
         {
             set => Set(Options.CaptureLogsUseAllSources, value);

@@ -100,6 +100,11 @@ static void BugseeBridgeApplyExtendedReportDict(BugseeExtendedReport *report, NS
             [report setSeverity:(BugseeSeverityLevel)sevVal];
         }
     }
+    // BugseeExtendedReport.videoIncluded (iOS SDK 7.2.0), read at upload. Sent only when set from C#; a JSON boolean only.
+    id video = d[@"videoIncluded"];
+    if ([video isKindOfClass:[NSNumber class]] && CFGetTypeID((__bridge CFTypeRef)video) == CFBooleanGetTypeID()) {
+        report.videoIncluded = [video boolValue];
+    }
 
     id labels = d[@"labels"];
     if ([labels isKindOfClass:[NSArray class]]) {
@@ -335,10 +340,12 @@ void _bugsee_event(const char *name, const char *paramsJson)
     [Bugsee event:BugseeNSString(name)];
 }
 
-// Honoured key: skipFrames (number, as on Android). labels, includeVideo and mergingRules have no counterpart in the
-// SDK any more: a logged exception takes no labels (a report handler cannot tell which report is the exception's,
-// so none are attached rather than risk a wrong report), always carries the live capture and has no merging rules
-// besides skipFrames. The domain is owned by the wrapper (the exception name), so a caller-supplied one is ignored, as on Android.
+// Honoured keys: skipFrames (number, as on Android) and, since iOS SDK 7.2.0, videoIncluded (a boolean; false leaves
+// the video out of the report). labels, includeVideo and mergingRules have no counterpart in the SDK: a logged
+// exception takes no labels (a report handler cannot tell which report is the exception's, so none are attached
+// rather than risk a wrong report) and has no merging rules besides skipFrames; includeVideo is an older name that the
+// SDK does not read (videoIncluded is). The domain is owned by the wrapper (the exception name), so a caller-supplied
+// one is ignored, as on Android.
 static NSDictionary *BugseeExceptionOptionsDict(const char *optionsJson)
 {
     id parsed = BugseeDeserializeJson(optionsJson);
@@ -353,6 +360,21 @@ static NSInteger BugseeExceptionSkipFrames(NSDictionary *options)
         return 0;
     }
     return [skipFrames integerValue];
+}
+
+// The options dictionary handed to +logException:reason:options:completion: (iOS SDK 7.2.0): the wrapper's domain, the
+// checked skipFrames, and videoIncluded as C# sent it (the SDK reads only a boolean there and logs anything else).
+// Nothing else goes in.
+static NSDictionary *BugseeExceptionSdkOptions(NSDictionary *options, NSString *domain)
+{
+    NSMutableDictionary *sdk = [NSMutableDictionary dictionary];
+    sdk[BugseeReportOptionDomain] = domain;
+    sdk[BugseeReportOptionSkipFrames] = @(BugseeExceptionSkipFrames(options));
+    id video = options[@"videoIncluded"];
+    if (video && video != [NSNull null]) {
+        sdk[BugseeReportOptionVideoIncluded] = video;
+    }
+    return sdk;
 }
 
 // What happens once the SDK has made the report for a managed upload: the fence check, the report fields applied, the
@@ -415,13 +437,12 @@ void _bugsee_logException(const char *name, const char *reason, bool handled, co
 #if BUGSEE_UNITY_TESTS
                 gDroppedOptionsWarningCount++;
 #endif
-                NSLog(@"[Bugsee] LogException options labels, includeVideo and mergingRules are ignored by this iOS SDK (a logged exception takes no labels, always carries the live capture and has no merging rules).");
+                NSLog(@"[Bugsee] LogException options labels, includeVideo and mergingRules are ignored by this iOS SDK (a logged exception takes no labels and has no merging rules; to leave the video out, set videoIncluded to false).");
             });
         }
         [Bugsee logException:finalName
                       reason:finalReason
-                      domain:finalName
-                  skipFrames:BugseeExceptionSkipFrames(options)
+                     options:BugseeExceptionSdkOptions(options, finalName)
                   completion:nil];
     } else {
         // The SDK has no options on the unhandled path.
@@ -446,6 +467,13 @@ const char *_bugsee_test_apply_extended_attachments(const char *json)
         [summary appendFormat:@"|%@:%lu:%@", a.name, (unsigned long)a.data.length, mime.length > 0 ? mime : @"-"];
     }
     return strdup(summary.UTF8String);
+}
+// The videoIncluded of a fresh extended report after a report dictionary is applied: 1 or 0.
+int _bugsee_test_apply_extended_video(const char *json)
+{
+    BugseeExtendedReport *report = [BugseeExtendedReport new];
+    BugseeBridgeApplyExtendedReportDict(report, BugseeDeserializeJson(json));
+    return report.videoIncluded ? 1 : 0;
 }
 // Runs the end of a managed upload against a fresh report with a recording upload step (no SDK launch needed), and returns
 // the calls in order, "cb<success>:<token>" and "up", joined by "," and then "|<summary>|<labels>" of the uploaded report
@@ -478,6 +506,13 @@ const char *_bugsee_test_exception_options(const char *optionsJson)
     if (!d) return NULL;
     NSString *summary = [NSString stringWithFormat:@"skipFrames=%ld", (long)BugseeExceptionSkipFrames(d)];
     return strdup(summary.UTF8String);
+}
+// The SDK options dictionary a logged exception passes, as sorted JSON (its keys and the kinds of their values).
+const char *_bugsee_test_exception_sdk_options(const char *optionsJson)
+{
+    NSDictionary *sdk = BugseeExceptionSdkOptions(BugseeExceptionOptionsDict(optionsJson), @"UnityManagedException");
+    NSData *data = [NSJSONSerialization dataWithJSONObject:sdk options:NSJSONWritingSortedKeys error:nil];
+    return data ? strdup([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding].UTF8String) : NULL;
 }
 #endif
 
@@ -571,11 +606,34 @@ void _bugsee_show_report(const char *summary, const char *description, int sever
     });
 }
 
-void _bugsee_upload(const char *summary, const char *description, int severity, const char *labelsJson)
+// optionsJson: the per-call options of Bugsee.Upload (a JSON object, or NULL). The SDK reads only videoIncluded there
+// (iOS SDK 7.2.0, BugseeReportOptionVideoIncluded) and logs a value of the wrong type; the dictionary goes as C# sent it.
+void _bugsee_upload(const char *summary, const char *description, int severity, const char *labelsJson, const char *optionsJson)
 {
     NSArray<NSString *> *labels = BugseeLabelsFromJson(labelsJson);
     NSString *summaryStr = BugseeNSString(summary) ?: @"";
     NSString *descriptionStr = BugseeNSString(description) ?: @"";
+    id parsedOptions = optionsJson ? BugseeDeserializeJson(optionsJson) : nil;
+    // A null value is no value, as on Android (whose bridge skips null entries) and in BugseeExceptionSdkOptions.
+    NSMutableDictionary *options = nil;
+    if ([parsedOptions isKindOfClass:[NSDictionary class]]) {
+        options = [NSMutableDictionary dictionary];
+        [(NSDictionary *)parsedOptions enumerateKeysAndObjectsUsingBlock:^(id key, id value, BOOL *stop) {
+            (void)stop;
+            if (value != [NSNull null]) options[key] = value;
+        }];
+        if (options.count == 0) options = nil;
+    }
+    if (options) {
+        BUGSEE_NOTE_REPORT_CALL("uploadWithSummary:description:severity:labels:options:",
+                                severity > 0 ? (BugseeSeverityLevel)severity : BugseeDefaultBugSeverity());
+        [Bugsee uploadWithSummary:summaryStr
+                      description:descriptionStr
+                         severity:severity > 0 ? (BugseeSeverityLevel)severity : BugseeDefaultBugSeverity()
+                           labels:labels
+                          options:options];
+        return;
+    }
     if (severity <= 0 && labels.count == 0) {
         BUGSEE_NOTE_REPORT_CALL("uploadWithSummary:description:", 0);
         [Bugsee uploadWithSummary:summaryStr description:descriptionStr];
@@ -1373,7 +1431,7 @@ void _bugsee_logException(const char *name, const char *reason, bool handled, co
 void _bugsee_test_crash(void) {}
 int _bugsee_exception_options_dropped(void) { return 0; }
 void _bugsee_show_report(const char *summary, const char *description, int severity, const char *labelsJson) { (void)summary; (void)description; (void)severity; (void)labelsJson; }
-void _bugsee_upload(const char *summary, const char *description, int severity, const char *labelsJson) { (void)summary; (void)description; (void)severity; (void)labelsJson; }
+void _bugsee_upload(const char *summary, const char *description, int severity, const char *labelsJson, const char *optionsJson) { (void)summary; (void)description; (void)severity; (void)labelsJson; (void)optionsJson; }
 char *_bugsee_get_launch_options(void) { return NULL; }
 char *_bugsee_get_host_launch_options(void) { return NULL; }
 void _bugsee_notify(const char *title, const char *body, int severity, const char *fieldsJson, int urgent) { (void)title; (void)body; (void)severity; (void)fieldsJson; (void)urgent; }

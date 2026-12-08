@@ -388,12 +388,29 @@ namespace Bugsee.Platform.Android
             }
         }
 
-        public void Upload(string summary, string description, IssueSeverity? severity, IList<string> labels)
+        public void Upload(string summary, string description, IssueSeverity? severity, IList<string> labels, IDictionary<string, object> options)
         {
             using (var sev = OptionalSeverity(severity))
             using (var javaLabels = ToJavaStringList(labels))
             {
-                _bugsee.CallStatic("upload", summary ?? "", description ?? "", sev, javaLabels);
+                if (options == null || options.Count == 0)
+                {
+                    _bugsee.CallStatic("upload", summary ?? "", description ?? "", sev, javaLabels);
+                    return;
+                }
+
+                // upload(String, String, IssueSeverity, List, Map) (Android SDK 7.7.0): the SDK reads ReportOptions.VideoIncluded
+                // there and ignores the other keys. Entries with a null key or value are left out, as in LogException.
+                using (var map = new AndroidJavaObject("java.util.HashMap"))
+                {
+                    foreach (var kv in options)
+                    {
+                        if (kv.Key == null || kv.Value == null) continue;
+                        using (var boxed = Box(kv.Value))
+                            map.Call<AndroidJavaObject>("put", kv.Key, boxed)?.Dispose();
+                    }
+                    _bugsee.CallStatic("upload", summary ?? "", description ?? "", sev, javaLabels, map);
+                }
             }
         }
 
@@ -508,7 +525,7 @@ namespace Bugsee.Platform.Android
             if (_networkFilterProxy == null)
             {
                 _networkFilterProxy = new EventFilterProxy<INetworkEvent>(
-                    native => new AndroidNetworkEvent(native)); // the SDK never times the network filter out (7.4.1/7.4.2): no reply window
+                    native => new AndroidNetworkEvent(native), FilterReplyWindow.NetworkFilterSdkTimeoutMs); // 10 s SDK timeout from the 7.5.0 AAR
                 _bugsee.CallStatic("setNetworkEventFilter", _networkFilterProxy);
             }
             _networkFilterProxy.SetFilter(filter);

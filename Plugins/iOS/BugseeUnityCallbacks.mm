@@ -275,6 +275,10 @@ static NSDictionary *BugseeUnityReportToDict(id<BGSReportContract> report)
     d[@"severity"] = @(report.severity);
     d[@"labels"] = report.labels ? [report.labels copy] : @[];
     d[@"attributes"] = report.attributes ? BugseeUnityJsonSafeAttributes(report.attributes) : @{};
+    // @optional in BGSReportContract (iOS SDK 7.2.0): a report without it has its video included, as the SDK reads it.
+    if ([(id)report respondsToSelector:@selector(videoIncluded)]) {
+        d[@"videoIncluded"] = report.videoIncluded ? @YES : @NO;
+    }
     // Optional on concrete BugseeReport; BGSReportContract does not declare type.
     if ([(id)report respondsToSelector:@selector(type)]) {
 #pragma clang diagnostic push
@@ -301,6 +305,13 @@ static void BugseeUnityApplyReportDict(id<BGSReportContract> report, NSDictionar
     id sev = d[@"severity"];
     if ([sev respondsToSelector:@selector(integerValue)]) {
         report.severity = (BugseeSeverityLevel)[sev integerValue];
+    }
+    // Sent only when the handler set it. A JSON boolean only (not a number), and only where the report has the setter
+    // (@optional in BGSReportContract since iOS SDK 7.2.0).
+    id video = d[@"videoIncluded"];
+    if ([video isKindOfClass:[NSNumber class]] && CFGetTypeID((__bridge CFTypeRef)video) == CFBooleanGetTypeID()
+        && [(id)report respondsToSelector:@selector(setVideoIncluded:)]) {
+        report.videoIncluded = [video boolValue];
     }
 
     id labels = d[@"labels"];
@@ -1322,6 +1333,14 @@ const char *_bugsee_test_apply_breadcrumb_fields(const char *category, const cha
 }
 - (BOOL)isScreenshotChanged { return self.screenshotChanged; }
 @end
+
+// A report that implements the @optional videoIncluded of BGSReportContract (iOS SDK 7.2.0).
+@interface BugseeUnityVideoTestReport : BugseeUnityTestReport
+@property(nonatomic, assign) BOOL videoIncluded;
+@end
+@implementation BugseeUnityVideoTestReport
+@synthesize videoIncluded = _videoIncluded;
+@end
 #pragma clang diagnostic pop
 
 extern "C" {
@@ -1337,6 +1356,20 @@ const char *_bugsee_test_apply_report_result(const char *startAttributesJson, co
     NSData *json = [NSJSONSerialization dataWithJSONObject:report.store options:NSJSONWritingSortedKeys error:nil];
     NSString *text = json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : nil;
     return strdup((text ?: @"unserializable").UTF8String);
+}
+
+// videoIncluded across the handler round trip: "<what the handler is sent>|<the report's value after the result>", each
+// "1", "0" or "-" (not sent / the report has no such member). start: -1 a report without the member, 0 or 1 its value.
+const char *_bugsee_test_report_video_included(int start, const char *resultJson)
+{
+    BugseeUnityTestReport *report = start < 0 ? [BugseeUnityTestReport new] : [BugseeUnityVideoTestReport new];
+    report.store = [NSMutableDictionary dictionary];
+    if (start >= 0) ((BugseeUnityVideoTestReport *)report).videoIncluded = start != 0;
+    id sent = BugseeUnityReportToDict(report)[@"videoIncluded"];
+    BugseeUnityApplyReportDict(report, BugseeUnityParseJson(resultJson));
+    NSString *after = start < 0 ? @"-" : (((BugseeUnityVideoTestReport *)report).videoIncluded ? @"1" : @"0");
+    NSString *text = [NSString stringWithFormat:@"%@|%@", sent ? ([sent boolValue] ? @"1" : @"0") : @"-", after];
+    return strdup(text.UTF8String);
 }
 
 // Registers a report stand-in holding one 4x4 screenshot for display 0 as a pending report handler request, the way

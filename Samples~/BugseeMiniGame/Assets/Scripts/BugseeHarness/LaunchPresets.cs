@@ -80,8 +80,9 @@ namespace Bugsee.Sample
                 android.DetectAndReportExitPackageStateChanged = on;
                 android.DetectAndReportExitOther = on;
                 android.DetectAndReportExitUnknown = on;
+                android.DetectAndReportExitMemoryLimit = on; // Android SDK 7.7.0
                 android.DetectAndReportMainThreadMisuse = on;
-                android.CaptureLogsUseAllSources = on;
+                // CaptureLogsUseAllSources is not set: the Android SDK 7.7.0 deprecated it and does nothing with it.
                 android.CaptureNetworkOnLaunch = on;
                 android.AdvancedWebViewCapture = on;
                 android.WebViewReportTrigger = on;

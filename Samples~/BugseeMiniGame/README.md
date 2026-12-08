@@ -94,7 +94,7 @@ the HUD counters and the filter check below, not through anything a player sees.
 |----------|-------------|
 | **Editor** | Game + HUD work; Bugsee uses no-op bridge (`IsLaunched` stays false). |
 | **Android** | Launch with the default capture (`VideoMode.V2`), reports, blackout, the filter counters and the `filters` check, and every bubble. `DirectBuffers` (the experimental Unity-side frame pusher) is opt-in: pass the intent extra `bugsee_frame_pusher` = `1` (the shipped scene adds `BugseeSampleBootstrap` at runtime, so its `experimentalFramePusher` field can only be changed in the code); the wrapper falls back to `V2` with a warning where this Unity cannot run it (see "Experimental: Unity frame pusher" in `Documentation~/index.md`). The `minimal` preset sets its own video mode (`V1`, video off) and so overrides the frame pusher; `detect` and `privacy` leave it alone. |
-| **iOS** | Launch + managed/native crash path via `BugseeUnityBridge` + remote SPM (`github.com/bugsee/spm` `7.1.0`). Requires **iOS 15+** (sample Player Settings and the export post-process both set `IPHONEOS_DEPLOYMENT_TARGET` to 15.0). |
+| **iOS** | Launch + managed/native crash path via `BugseeUnityBridge` + remote SPM (`github.com/bugsee/spm` `7.2.0`). Requires **iOS 15+** (sample Player Settings and the export post-process both set `IPHONEOS_DEPLOYMENT_TARGET` to 15.0). |
 
 ### iOS Simulator
 
@@ -116,7 +116,7 @@ The sample sets the SDK-internal `$$ENDPOINT` launch option (from `BUGSEE_ENDPOI
 2. Set a real Bugsee app token on `MiniGameBootstrap`.
 3. Build & Run on device.
 
-Each build declares `bugsee-android:7.6.1` + `bugsee-android-ndk:7.6.1` in the generated
+Each build declares `bugsee-android:7.7.0` + `bugsee-android-ndk:7.7.0` in the generated
 `unityLibrary/build.gradle` (core publishes no transitives; NDK is explicit); no custom Gradle templates are needed (the sample ships none; the package copies Unity's own default templates, so it builds on Unity 2021.3 and Unity 6).
 Gradle plugin `4.1.1` is applied on Unity 6+ launcher templates (`ndk { enabled = true }`).
 
@@ -155,6 +155,7 @@ runs scenarios on one Android device.
 | `feedback` | calls `Feedback.SetDefaultGreeting`, `SetListener` and `ShowFeedbackUi`, then logs the Unity focus (and, on iOS, the view controllers presented over Unity) for 3 s and the count of the wrapper's "Feedback is not available" warning, tagged `[FEEDBACK]`; pass `bugsee_feedback=on` / `BUGSEE_E2E_FEEDBACK=on` for a build made with the add-on (`BUGSEE_FEEDBACK=1` or the `BUGSEE_FEEDBACK` scripting define: expect no warning and the native chat on top), `off` for one without (expect exactly one warning); the native UI is checked on the device (screenshot, `dumpsys`) |
 | `videoperm` | calls `ResetVideoCapturePermission` twice and counts the wrapper's warning for the iOS no-op (expected: iOS one, Android none); logs `[VIDPERM] RESULT PASS` or `FAIL`; the iOS warning is once per process, so run it in a fresh process (an earlier Reset call from the debug panel makes it report `already warned` and FAIL) |
 | `screenshots` | self-checking (`[Sample] screenshots PASS\|FAIL ...`, ending in `screenshots e2e done failures=N`): in a report handler lists the report's screenshot display ids, reads the screenshot when the report holds one (PNG signature; an API report may hold none, then it seeds display 0), refuses a non-PNG, replaces it with a generated 16x16 PNG and reads it back, removes it and checks `IsScreenshotChanged`; puts the generated PNG back for the upload; also checks a `CreateReport` snapshot lists none and refuses a set |
+| `novideo` | self-checking (`[Sample] novideo PASS\|FAIL ...`, ending in `novideo e2e done failures=N`; Android SDK 7.7.0, iOS SDK 7.2.0): a report handler checks `IReport.VideoIncluded` on `novideo-upload-<id>` (`Upload` with `ReportOptions.VideoIncluded = false`), a handled exception with the same option, `novideo-handler-<id>` (the handler sets it false) and `novideo-control-<id>` (left alone); `novideo-create-<id>` is a `CreateReport` report with `VideoIncluded = false`. On the dashboard the first four have no video and the control has one (not checked by the scenario) |
 | `readapis` | self-checking (`[Sample] readapis PASS\|FAIL ...`, ending in `readapis e2e done failures=N`): relaunches with known options and compares `GetHostLaunchOptions` with them (and with `GetLaunchOptions`), sets attributes of every type and compares `GetAllAttributes`, adds and removes secure rectangles and compares `GetAllSecureRectangles` |
 | `delete` | `DeleteCollectedDataOnDevice`, a relaunch, then an upload |
 | `deletescope` | self-checking (`PASS`/`FAIL`): for each `DeleteScope`, makes capture data, a draft report and a report whose upload fails (the SDK is relaunched against a dead endpoint, so its bundle waits for upload), calls `DeleteCollectedDataOnDeviceAsync` and checks the result, the status and the SDK's files left on disk (capture, snapshots, bundles); also the plain call, the default argument, the synchronous scoped overload, two scopes at once and a launch right after the delete |

@@ -464,6 +464,12 @@ namespace Bugsee
         public static void Event(string name, IDictionary<string, object> parameters = null) =>
             Bridge.Event(name, parameters);
 
+        /// <summary>
+        /// Report a handled managed exception. <paramref name="options"/> take the keys in <see cref="ReportOptions"/>:
+        /// <see cref="ReportOptions.VideoIncluded"/> = <c>false</c> leaves the video out of this report (both platforms,
+        /// Android SDK 7.7.0, iOS SDK 7.2.0), and <see cref="ReportOptions.SkipFrames"/> is read on iOS. The domain is the
+        /// wrapper's (<c>UnityManagedException</c>). See the documentation for what each platform does with other keys.
+        /// </summary>
         public static void LogException(Exception exception, IDictionary<string, object> options = null) =>
             Bridge.LogException(exception, options);
 
@@ -496,7 +502,22 @@ namespace Bugsee
             string description = "",
             IssueSeverity? severity = null,
             IList<string> labels = null) =>
-            Bridge.Upload(summary, description, severity, labels);
+            Bridge.Upload(summary, description, severity, labels, null);
+
+        /// <summary>
+        /// Create and upload a report without UI, with per-call <paramref name="options"/> (keys in
+        /// <see cref="ReportOptions"/>). Both SDKs read only <see cref="ReportOptions.VideoIncluded"/> here (Android SDK
+        /// 7.7.0, iOS SDK 7.2.0): <c>false</c> leaves the captured video out of this report. Other keys are ignored, and a
+        /// null or empty <paramref name="options"/> is the overload without them. A null <paramref name="severity"/> lets
+        /// the SDK pick its default, as in the overload above.
+        /// </summary>
+        public static void Upload(
+            string summary,
+            string description,
+            IssueSeverity? severity,
+            IList<string> labels,
+            IDictionary<string, object> options) =>
+            Bridge.Upload(summary, description, severity, labels, options);
 
         /// <summary>Upload a report created with <see cref="CreateReport"/>.</summary>
         public static void Upload(IReport report) => Bridge.UploadReport(report);

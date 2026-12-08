@@ -81,6 +81,13 @@ namespace Bugsee.Platform.Android
             }
         }
 
+        // Report.isVideoIncluded / setVideoIncluded (Android SDK 7.7.0).
+        public bool VideoIncluded
+        {
+            get => _report.Call<bool>("isVideoIncluded");
+            set { if (!Closed) _report.Call("setVideoIncluded", value); }
+        }
+
         public IReadOnlyDictionary<string, object> Attributes
         {
             get
@@ -313,6 +320,20 @@ namespace Bugsee.Platform.Android
 
         public IssueSeverity? Severity { get; set; }
 
+        // Applied only when set: an untouched snapshot leaves the native report's own value (true) alone.
+        bool _videoIncluded = true;
+        bool _videoIncludedAssigned;
+
+        public bool VideoIncluded
+        {
+            get => _videoIncluded;
+            set
+            {
+                _videoIncluded = value;
+                _videoIncludedAssigned = true;
+            }
+        }
+
         public IReadOnlyDictionary<string, object> Attributes => _attributes;
 
         public object GetAttribute(string name)
@@ -448,6 +469,8 @@ namespace Bugsee.Platform.Android
                 report.Email = Email;
             if (Severity.HasValue)
                 report.Severity = Severity;
+            if (_videoIncludedAssigned)
+                report.VideoIncluded = _videoIncluded;
 
             if (_attributesClearAll)
             {

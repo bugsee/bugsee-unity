@@ -40,7 +40,10 @@ int _bugsee_test_default_bug_severity(void);
 const char *_bugsee_test_last_report_overload(void);
 int _bugsee_test_last_report_severity(void);
 void _bugsee_show_report(const char *summary, const char *description, int severity, const char *labelsJson);
-void _bugsee_upload(const char *summary, const char *description, int severity, const char *labelsJson);
+void _bugsee_upload(const char *summary, const char *description, int severity, const char *labelsJson, const char *optionsJson);
+const char *_bugsee_test_report_video_included(int start, const char *resultJson);
+int _bugsee_test_apply_extended_video(const char *json);
+const char *_bugsee_test_exception_sdk_options(const char *optionsJson);
 void _bugsee_notify(const char *title, const char *body, int severity, const char *fieldsJson, int urgent);
 int64_t _bugsee_start_transaction(const char *name, const char *operation, const char *attributesJson);
 int64_t _bugsee_span_start_child(int64_t spanId, const char *operation, const char *description);
@@ -420,6 +423,17 @@ int main(void)
     _bugsee_logException("UnityManagedException", "{}", true, "{\"includeVideo\":false}");
     expect(_bugsee_test_dropped_options_warning_count() == 1, "dropped LogException options are warned about once");
     expect(_bugsee_test_simulator_warning_count() == simulatorWarnings, "the simulator warning is untouched by it");
+    // What reaches +logException:reason:options:completion: (7.2.0): the wrapper's domain, the checked skipFrames and
+    // videoIncluded as sent (the SDK reads only a boolean there); nothing else.
+    value = _bugsee_test_exception_sdk_options(
+        "{\"labels\":[\"a\"],\"includeVideo\":false,\"skipFrames\":2,\"domain\":\"x\",\"videoIncluded\":false}");
+    expect(value != NULL && strcmp(value, "{\"domain\":\"UnityManagedException\",\"skipFrames\":2,\"videoIncluded\":false}") == 0,
+           "exception SDK options carry the wrapper domain, skipFrames and videoIncluded only");
+    free((void *)value);
+    value = _bugsee_test_exception_sdk_options(NULL);
+    expect(value != NULL && strcmp(value, "{\"domain\":\"UnityManagedException\",\"skipFrames\":0}") == 0,
+           "no options: the domain and skipFrames 0, no videoIncluded");
+    free((void *)value);
     value = _bugsee_test_exception_options("{\"skipFrames\":\"two\"}");
     expect(value != NULL && strcmp(value, "skipFrames=0") == 0, "a wrong-typed skipFrames is dropped");
     free((void *)value);
@@ -566,15 +580,26 @@ int main(void)
            "a dialog with labels and no severity passes the default severity");
     _bugsee_show_report("s", "d", 2, "[\"a\"]");
     expect(_bugsee_test_last_report_severity() == 2, "an explicit dialog severity is passed as given");
-    _bugsee_upload("s", "d", 0, NULL);
+    _bugsee_upload("s", "d", 0, NULL, NULL);
     expect(same(_bugsee_test_last_report_overload(), "uploadWithSummary:description:"),
            "an upload without severity or labels uses the overload without a severity");
-    _bugsee_upload("s", "d", 0, "[\"a\"]");
+    _bugsee_upload("s", "d", 0, "[\"a\"]", NULL);
     expect(same(_bugsee_test_last_report_overload(), "uploadWithSummary:description:severity:labels:")
            && _bugsee_test_last_report_severity() == (int)BugseeSeverityHigh,
            "an upload with labels and no severity passes the default severity");
-    _bugsee_upload("s", "d", 4, NULL);
+    _bugsee_upload("s", "d", 4, NULL, NULL);
     expect(_bugsee_test_last_report_severity() == 4, "an explicit upload severity is passed as given");
+    // Per-call options (iOS SDK 7.2.0): only a non-empty object selects the options overload.
+    _bugsee_upload("s", "d", 0, NULL, "{}");
+    expect(same(_bugsee_test_last_report_overload(), "uploadWithSummary:description:"), "empty upload options are no options");
+    _bugsee_upload("s", "d", 0, NULL, "{\"videoIncluded\":false}");
+    expect(same(_bugsee_test_last_report_overload(), "uploadWithSummary:description:severity:labels:options:")
+           && _bugsee_test_last_report_severity() == (int)BugseeSeverityHigh,
+           "upload options use the options overload with the default severity");
+    _bugsee_upload("s", "d", 0, NULL, "[1]");
+    expect(same(_bugsee_test_last_report_overload(), "uploadWithSummary:description:"), "non-object upload options are ignored");
+    _bugsee_upload("s", "d", 0, NULL, "{\"videoIncluded\":null}");
+    expect(same(_bugsee_test_last_report_overload(), "uploadWithSummary:description:"), "null-valued upload options are dropped, as on Android");
     // A breadcrumb filter result reaches the SDK's breadcrumb as the data object C# sends: nested values and
     // scalar kinds intact; a result without a data field leaves the crumb's own data (and a nil data) alone.
     {
@@ -744,6 +769,25 @@ int main(void)
                  "|data:blankmime:5:-|fileName:blankmime"),
            "add-time attachments keep empty data, pass no invented MIME type and carry the file name");
     free((void *)value);
+    // videoIncluded (7.2.0): sent to C# where the report has it, applied only from a JSON boolean.
+    value = _bugsee_test_report_video_included(1, "{}");
+    expect(value != NULL && strcmp(value, "1|1") == 0, "a report's videoIncluded is sent and kept when the result has none");
+    free((void *)value);
+    value = _bugsee_test_report_video_included(1, "{\"videoIncluded\":false}");
+    expect(value != NULL && strcmp(value, "1|0") == 0, "a result's videoIncluded false reaches the report");
+    free((void *)value);
+    value = _bugsee_test_report_video_included(0, "{\"videoIncluded\":true}");
+    expect(value != NULL && strcmp(value, "0|1") == 0, "a result's videoIncluded true reaches the report");
+    free((void *)value);
+    value = _bugsee_test_report_video_included(1, "{\"videoIncluded\":0}");
+    expect(value != NULL && strcmp(value, "1|1") == 0, "a number is not a videoIncluded value");
+    free((void *)value);
+    value = _bugsee_test_report_video_included(-1, "{\"videoIncluded\":false}");
+    expect(value != NULL && strcmp(value, "-|-") == 0, "a report without the optional member is neither read nor written");
+    free((void *)value);
+    expect(_bugsee_test_apply_extended_video("{}") == 1, "an extended report includes the video by default");
+    expect(_bugsee_test_apply_extended_video("{\"videoIncluded\":false}") == 0, "a managed report's videoIncluded false reaches the extended report");
+    expect(_bugsee_test_apply_extended_video("{\"videoIncluded\":0}") == 1, "a number does not set the extended report's videoIncluded");
     value = _bugsee_test_apply_extended_attachments(attachmentsJson);
     printf("extended attachments: %s\n", value ? value : "(null)");
     expect(value != NULL && strncmp(value, "4|empty:0:", 10) == 0,

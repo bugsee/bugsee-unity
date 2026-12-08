@@ -26,6 +26,7 @@
     <Compile Include="..\..\Runtime\Contracts\Options\SceneGraphCapture.cs" />
     <Compile Include="..\..\Runtime\Contracts\Options\IssueSeverity.cs" />
     <Compile Include="..\..\Runtime\Contracts\Options\IssueType.cs" />
+    <Compile Include="..\..\Runtime\Contracts\Options\ReportOptions.cs" />
     <Compile Include="..\..\Runtime\Contracts\Lifecycle\BugseeStatus.cs" />
     <Compile Include="..\..\Runtime\Contracts\Lifecycle\DeleteScope.cs" />
     <Compile Include="..\..\Runtime\Contracts\Reporting\IReport.cs" />
