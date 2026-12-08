@@ -598,6 +598,8 @@ int main(void)
            "upload options use the options overload with the default severity");
     _bugsee_upload("s", "d", 0, NULL, "[1]");
     expect(same(_bugsee_test_last_report_overload(), "uploadWithSummary:description:"), "non-object upload options are ignored");
+    _bugsee_upload("s", "d", 0, NULL, "{\"videoIncluded\":null}");
+    expect(same(_bugsee_test_last_report_overload(), "uploadWithSummary:description:"), "null-valued upload options are dropped, as on Android");
     // A breadcrumb filter result reaches the SDK's breadcrumb as the data object C# sends: nested values and
     // scalar kinds intact; a result without a data field leaves the crumb's own data (and a nil data) alone.
     {

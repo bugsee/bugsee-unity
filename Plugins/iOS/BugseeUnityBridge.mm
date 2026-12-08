@@ -614,8 +614,16 @@ void _bugsee_upload(const char *summary, const char *description, int severity, 
     NSString *summaryStr = BugseeNSString(summary) ?: @"";
     NSString *descriptionStr = BugseeNSString(description) ?: @"";
     id parsedOptions = optionsJson ? BugseeDeserializeJson(optionsJson) : nil;
-    NSDictionary *options = [parsedOptions isKindOfClass:[NSDictionary class]] && [(NSDictionary *)parsedOptions count] > 0
-        ? parsedOptions : nil;
+    // A null value is no value, as on Android (whose bridge skips null entries) and in BugseeExceptionSdkOptions.
+    NSMutableDictionary *options = nil;
+    if ([parsedOptions isKindOfClass:[NSDictionary class]]) {
+        options = [NSMutableDictionary dictionary];
+        [(NSDictionary *)parsedOptions enumerateKeysAndObjectsUsingBlock:^(id key, id value, BOOL *stop) {
+            (void)stop;
+            if (value != [NSNull null]) options[key] = value;
+        }];
+        if (options.count == 0) options = nil;
+    }
     if (options) {
         BUGSEE_NOTE_REPORT_CALL("uploadWithSummary:description:severity:labels:options:",
                                 severity > 0 ? (BugseeSeverityLevel)severity : BugseeDefaultBugSeverity());
