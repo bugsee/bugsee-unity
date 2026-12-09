@@ -6,7 +6,7 @@ namespace Bugsee
     public static class BugseePackageVersion
     {
         public const string Version = "7.0.0-beta.4";
-        public const string Build = "dev";
+        public const string Build = "4f4e8bf3165a";
         public const string AndroidSdkVersion = "7.7.0";
         public const string AndroidMavenGroup = "com.bugsee";
         public const string AndroidMavenArtifact = "bugsee-android";
